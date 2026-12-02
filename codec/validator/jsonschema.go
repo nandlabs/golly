@@ -34,6 +34,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"oss.nandlabs.io/golly/data"
 )
@@ -233,11 +234,13 @@ func (cs *compiledSchema) validate(v any, path string, ctx *validateCtx) {
 }
 
 func (cs *compiledSchema) validateString(s, path string, ctx *validateCtx) {
-	if cs.src.MinLength != nil && len(s) < *cs.src.MinLength {
-		ctx.push(path, "minLength", fmt.Sprintf("length %d is less than minimum %d", len(s), *cs.src.MinLength))
+	// JSON Schema counts string length in characters (code points), not bytes.
+	n := utf8.RuneCountInString(s)
+	if cs.src.MinLength != nil && n < *cs.src.MinLength {
+		ctx.push(path, "minLength", fmt.Sprintf("length %d is less than minimum %d", n, *cs.src.MinLength))
 	}
-	if cs.src.MaxLength != nil && len(s) > *cs.src.MaxLength {
-		ctx.push(path, "maxLength", fmt.Sprintf("length %d exceeds maximum %d", len(s), *cs.src.MaxLength))
+	if cs.src.MaxLength != nil && n > *cs.src.MaxLength {
+		ctx.push(path, "maxLength", fmt.Sprintf("length %d exceeds maximum %d", n, *cs.src.MaxLength))
 	}
 	if cs.pattern != nil && !cs.pattern.MatchString(s) {
 		ctx.push(path, "pattern", fmt.Sprintf("value does not match pattern %q", *cs.src.Pattern))

@@ -87,3 +87,18 @@ func main() {
 | 11    |   pattern    | string              | ✅      |
 | 11    |   notnull    | string              | ✅      |
 | 12    |     enum     | all                 | ✅      |
+
+Bounds follow JSON Schema and XML Schema:
+
+| Constraint     | Passes when            | JSON Schema        | XML Schema     |
+|:---------------|:-----------------------|:-------------------|:---------------|
+| `min=N`        | value ≥ N              | `minimum`          | `minInclusive` |
+| `max=N`        | value ≤ N              | `maximum`          | `maxInclusive` |
+| `exclusiveMin=N` | value > N            | `exclusiveMinimum` | `minExclusive` |
+| `exclusiveMax=N` | value < N            | `exclusiveMaximum` | `maxExclusive` |
+| `min-length=N` | length ≥ N characters  | `minLength`        | `minLength`    |
+| `max-length=N` | length ≤ N characters  | `maxLength`        | `maxLength`    |
+
+Length counts characters (Unicode code points), not bytes: `"héllo"` has length 5.
+Numeric bounds apply to every integer, unsigned integer and float kind, including named types such as `type Age int`.
+A nil pointer field is treated as absent and is not checked; a non-nil pointer is checked through to its value.

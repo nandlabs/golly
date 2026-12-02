@@ -80,7 +80,7 @@ func TestNumericValidations(t *testing.T) {
 			input: struct {
 				MinC4 int `json:"minC4" constraints:"exclusiveMin=10"`
 				MaxC4 int `json:"maxC4" constraints:"exclusiveMax=50"`
-			}{MinC4: 10, MaxC4: 50},
+			}{MinC4: 11, MaxC4: 49}, // exclusive bounds: 10 and 50 themselves fail
 		},
 		{
 			Name: "Test-pass-3",
@@ -136,7 +136,7 @@ func TestNumericValidations(t *testing.T) {
 			input: struct {
 				MinC6 int `json:"minC6" constraints:"exclusiveMin=10"`
 				MaxC6 int `json:"maxC6" constraints:"exclusiveMax=50"`
-			}{MinC6: 10, MaxC6: 51},
+			}{MinC6: 11, MaxC6: 50}, // 50 is not strictly less than 50
 			want: "exclusive max validation failed for field MaxC6",
 		},
 		{
