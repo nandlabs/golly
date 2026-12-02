@@ -37,13 +37,10 @@ func TestValidateOnRead(t *testing.T) {
 			if err := c.DecodeString(docs[1], &bad); err == nil || err.Error() != "min-length validation failed for field Name" {
 				t.Errorf("invalid document: got %v", err)
 			}
-			// A pointer to a pointer is followed to the struct. (goccy/go-yaml
-			// leaves a nil *T untouched, so there is nothing to validate there.)
-			if ct != ioutils.MimeTextYAML {
-				var pp *validatedMsg
-				if err := c.DecodeString(docs[1], &pp); err == nil {
-					t.Error("invalid document through **T: expected validation error")
-				}
+			// A pointer to a pointer is followed to the struct.
+			var pp *validatedMsg
+			if err := c.DecodeString(docs[1], &pp); err == nil {
+				t.Error("invalid document through **T: expected validation error")
 			}
 		})
 	}

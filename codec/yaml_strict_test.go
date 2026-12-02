@@ -715,3 +715,45 @@ func TestYamlMapSliceErrors(t *testing.T) {
 		t.Errorf("duplicate key: got %v", err)
 	}
 }
+
+// Decoding into a nil *T target fills it, as encoding/json does.
+func TestYamlDecodeIntoNilPointer(t *testing.T) {
+	type node struct {
+		Name string `yaml:"name"`
+		In   *node  `yaml:"in"`
+	}
+	for name, c := range map[string]Codec{"default": YamlCodec(), "strict": strictCodec(YamlStrict)} {
+		t.Run(name, func(t *testing.T) {
+			var p *node
+			if err := c.DecodeString("name: a\nin:\n  name: b\n", &p); err != nil {
+				t.Fatal(err)
+			}
+			if p == nil || p.Name != "a" || p.In == nil || p.In.Name != "b" {
+				t.Fatalf("got %+v", p)
+			}
+			// A null document leaves it nil.
+			var n *node
+			if err := c.DecodeString("null\n", &n); err != nil || n != nil {
+				t.Errorf("null: got %+v, %v", n, err)
+			}
+			// Nothing decoded: still nil, error returned.
+			var e *node
+			if err := c.DecodeString("", &e); err != io.EOF || e != nil {
+				t.Errorf("empty: got %+v, %v", e, err)
+			}
+			var bad *node
+			if err := c.DecodeString("name: [1\n", &bad); err == nil || bad != nil {
+				t.Errorf("syntax error: got %+v, %v", bad, err)
+			}
+			// **T and an existing *T keep working.
+			var pp **node
+			if err := c.DecodeString("name: c\n", &pp); err != nil || pp == nil || *pp == nil || (*pp).Name != "c" {
+				t.Errorf("**T: got %v, %v", pp, err)
+			}
+			existing := &node{Name: "old"}
+			if err := c.DecodeString("name: new\n", &existing); err != nil || existing.Name != "new" {
+				t.Errorf("existing: got %+v, %v", existing, err)
+			}
+		})
+	}
+}

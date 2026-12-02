@@ -1,9 +1,13 @@
 package codec
 
 import (
+	"bytes"
 	"io"
+	"reflect"
 
 	"github.com/goccy/go-yaml"
+	"github.com/goccy/go-yaml/ast"
+	"github.com/goccy/go-yaml/parser"
 	"oss.nandlabs.io/golly/ioutils"
 )
 
@@ -82,6 +86,51 @@ func (y *yamlRW) Write(v interface{}, w io.Writer) error {
 // Returns:
 //   - error: An error if the decoding process fails, otherwise nil.
 func (y *yamlRW) Read(r io.Reader, v interface{}) error {
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Pointer {
+		return y.readIntoPointer(r, rv.Elem())
+	}
+	return y.read(r, v)
+}
+
+// readIntoPointer decodes into p, a pointer the caller passed by address
+// (Read(r, &p)). goccy/go-yaml does not handle that shape: it leaves a nil p
+// untouched without an error, and mis-decodes nested pointer fields when p is
+// set. So p is handled here, as encoding/json does: a null document sets it to
+// nil; otherwise each pointer level gets a new value and the document is
+// decoded into the innermost one. On error p keeps its previous value.
+func (y *yamlRW) readIntoPointer(r io.Reader, p reflect.Value) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	if isNullYAMLDocument(data) {
+		p.Set(reflect.Zero(p.Type()))
+		return nil
+	}
+	fresh := reflect.New(p.Type().Elem())
+	inner := fresh
+	for inner.Elem().Kind() == reflect.Pointer {
+		inner.Elem().Set(reflect.New(inner.Elem().Type().Elem()))
+		inner = inner.Elem()
+	}
+	if err := y.read(bytes.NewReader(data), inner.Interface()); err != nil {
+		return err
+	}
+	p.Set(fresh)
+	return nil
+}
+
+// isNullYAMLDocument reports whether the first document of data is a null.
+func isNullYAMLDocument(data []byte) bool {
+	file, err := parser.ParseBytes(data, 0)
+	if err != nil || len(file.Docs) == 0 {
+		return false
+	}
+	_, null := file.Docs[0].Body.(*ast.NullNode)
+	return null
+}
+
+func (y *yamlRW) read(r io.Reader, v interface{}) error {
 	strict, syntax := y.boolOption(YamlStrict), y.boolOption(YamlStrictSyntax)
 	if strict || syntax {
 		return yamlStrictRead(r, v, strict, syntax)
