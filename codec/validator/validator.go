@@ -1,6 +1,7 @@
 package validator
 
 import (
+	"fmt"
 	"reflect"
 	"regexp"
 	"strings"
@@ -19,21 +20,24 @@ type tStruct struct {
 	fnc   StructValidatorFunc
 }
 
+// field is one validated struct field. The parsed form (name, typ, index,
+// constraints) depends only on the struct type and may be cached and shared;
+// value is filled in on a copy for each Validate call.
 type field struct {
 	name        string
 	value       reflect.Value
 	typ         reflect.Type
 	index       []int
 	constraints []tStruct
-	inter       interface{}
 }
 
 type structFields struct {
 	list []field
 }
 
+// StructValidator validates struct fields against their `constraints` tags.
+// It holds no per-call state, so one validator can be used concurrently.
 type StructValidator struct {
-	fields         structFields
 	validationFunc map[string]StructValidatorFunc
 	tagName        string
 	enableCache    bool
@@ -72,17 +76,26 @@ func NewStructValidatorWithCache() *StructValidator {
 	return withCache
 }
 
+// Validate checks v, a struct or a pointer to one, against the constraints
+// declared on its fields. It returns an error when v is nil or not a struct.
 func (sv *StructValidator) Validate(v interface{}) error {
-	// check for cache
-	sv.fields = sv.cachedTypeFields(v)
-	if err := sv.validateFields(); err != nil {
-		return err
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return fmt.Errorf("validator: cannot validate a nil %s", rv.Type())
+		}
+		rv = rv.Elem()
 	}
-	return nil
+	if rv.Kind() != reflect.Struct {
+		return fmt.Errorf("validator: expected a struct, got %T", v)
+	}
+	return sv.validateFields(rv, sv.cachedTypeFields(rv.Type()))
 }
 
-func (sv *StructValidator) validateFields() error {
-	for _, field := range sv.fields.list {
+func (sv *StructValidator) validateFields(rv reflect.Value, fields structFields) error {
+	for _, field := range fields.list {
+		// field is a copy: setting its value does not touch the shared list.
+		field.value = rv.FieldByIndex(field.index)
 		// check if the constraints tag is present or not, skip any kind of validation for which the constraints are not passed
 		if (reflect.DeepEqual(field.constraints[0], tStruct{})) {
 			logger.InfoF("skipping validation check for field: %s", field.name)
@@ -133,11 +146,10 @@ func splitUnescapedComma(str string) []string {
 	return ret
 }
 
-// reference from go encoder
-func (sv *StructValidator) parseFields(v interface{}) structFields {
-
-	t := reflect.ValueOf(v).Type()
-	fv := reflect.ValueOf(v)
+// parseFields lists the fields of struct type t to validate, following
+// embedded structs (reference from go encoder). It records each field's index
+// path; values are read per call in validateFields.
+func (sv *StructValidator) parseFields(t reflect.Type) structFields {
 
 	current := []field{}
 	next := []field{{typ: t}}
@@ -181,18 +193,12 @@ func (sv *StructValidator) parseFields(v interface{}) structFields {
 					ft = ft.Elem()
 				}
 
-				var val reflect.Value
 				if !sf.Anonymous || ft.Kind() != reflect.Struct {
-					if f.inter != nil {
-						val = reflect.ValueOf(f.inter).Field(i)
-					} else {
-						val = fv.Field(i)
-					}
 					fld := field{
 						name:        sf.Name,
 						typ:         ft,
+						index:       index,
 						constraints: consts,
-						value:       val,
 					}
 					fields = append(fields, fld)
 					if count[f.typ] > 1 {
@@ -203,7 +209,7 @@ func (sv *StructValidator) parseFields(v interface{}) structFields {
 
 				nextCount[ft]++
 				if nextCount[ft] == 1 {
-					next = append(next, field{name: ft.Name(), index: index, typ: ft, inter: fv.Field(i).Interface()})
+					next = append(next, field{name: ft.Name(), index: index, typ: ft})
 				}
 			}
 		}
@@ -213,15 +219,13 @@ func (sv *StructValidator) parseFields(v interface{}) structFields {
 
 var fieldCache sync.Map // map[reflect.Type]structFields
 
-func (sv *StructValidator) cachedTypeFields(v interface{}) structFields {
+func (sv *StructValidator) cachedTypeFields(t reflect.Type) structFields {
 	if sv.enableCache {
-		t := reflect.ValueOf(v).Type()
 		if f, ok := fieldCache.Load(t); ok {
 			return f.(structFields)
 		}
-		f, _ := fieldCache.LoadOrStore(t, sv.parseFields(v))
+		f, _ := fieldCache.LoadOrStore(t, sv.parseFields(t))
 		return f.(structFields)
 	}
-	f := sv.parseFields(v)
-	return f
+	return sv.parseFields(t)
 }

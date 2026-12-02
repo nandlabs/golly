@@ -484,10 +484,12 @@ func TestEnumValidation(t *testing.T) {
 func TestCacheSuccess(t *testing.T) {
 	withCache := validator.NewStructValidatorWithCache()
 
-	// same structs with different fields will give the cached results on cached enabled
+	// The cache holds parsed field metadata per type, never values: each value
+	// of a cached type is still validated on its own.
 	testsWithCache := []struct {
-		Name  string
-		input interface{}
+		Name    string
+		input   interface{}
+		wantErr string
 	}{
 		{
 			Name: "Test-pass-1",
@@ -498,19 +500,32 @@ func TestCacheSuccess(t *testing.T) {
 			}{Name: "Testings", Age: 20, Mobile: 123456789},
 		},
 		{
-			Name: "Test-pass-2",
+			Name: "Test-fail-2-same-type",
 			input: struct {
 				Name   string `json:"name" constraints:"min-length=5"`
 				Age    int    `json:"age" constraints:"min=10"`
 				Mobile int    `json:"mobile" constraints:""`
 			}{Name: "Testings", Age: 5, Mobile: 123456789},
+			wantErr: "min value validation failed for field Age",
+		},
+		{
+			Name: "Test-pass-3-same-type",
+			input: struct {
+				Name   string `json:"name" constraints:"min-length=5"`
+				Age    int    `json:"age" constraints:"min=10"`
+				Mobile int    `json:"mobile" constraints:""`
+			}{Name: "Testings", Age: 30, Mobile: 1},
 		},
 	}
 	for _, tt := range testsWithCache {
 		t.Run(tt.Name, func(t *testing.T) {
 			err := withCache.Validate(tt.input)
+			got := ""
 			if err != nil {
-				t.Errorf("Error in validation: %s", err)
+				got = err.Error()
+			}
+			if got != tt.wantErr {
+				t.Errorf("got %q, want %q", got, tt.wantErr)
 			}
 		})
 	}
