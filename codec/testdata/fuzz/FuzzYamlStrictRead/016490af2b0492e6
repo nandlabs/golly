@@ -1,0 +1,2 @@
+go test fuzz v1
+string("tags: {a:,a0:Y}\ncols:\n  0: #00000000000000")
