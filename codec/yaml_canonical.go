@@ -89,7 +89,7 @@ func marshalerOf(v reflect.Value, t reflect.Type) (reflect.Value, bool) {
 		return reflect.Value{}, false
 	}
 	if v.Type().Implements(t) {
-		if (v.Kind() == reflect.Ptr || v.Kind() == reflect.Interface) && v.IsNil() {
+		if (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) && v.IsNil() {
 			return reflect.Value{}, false
 		}
 		return v, true
@@ -147,7 +147,7 @@ func ycBuild(v reflect.Value, depth int) (*ycNode, error) {
 	}
 
 	switch v.Kind() {
-	case reflect.Ptr, reflect.Interface:
+	case reflect.Pointer, reflect.Interface:
 		if v.IsNil() {
 			return ycNull, nil
 		}
@@ -416,7 +416,7 @@ func ycQuote(s string) (string, error) {
 }
 
 func ycIsZero(v reflect.Value) bool {
-	if (v.Kind() == reflect.Ptr || v.Kind() == reflect.Interface) && v.IsNil() {
+	if (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) && v.IsNil() {
 		return true
 	}
 	if v.CanInterface() {
@@ -431,7 +431,7 @@ func ycIsEmpty(v reflect.Value) bool {
 	switch v.Kind() {
 	case reflect.String, reflect.Slice, reflect.Map, reflect.Array:
 		return v.Len() == 0
-	case reflect.Ptr, reflect.Interface:
+	case reflect.Pointer, reflect.Interface:
 		return v.IsNil()
 	case reflect.Struct:
 		return ycIsZero(v)

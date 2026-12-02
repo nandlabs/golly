@@ -98,7 +98,7 @@ func collectYamlFields(t reflect.Type, prefix []int, info *yamlStructInfo, visit
 		}
 		if inline {
 			ft := f.Type
-			if ft.Kind() == reflect.Ptr {
+			if ft.Kind() == reflect.Pointer {
 				ft = ft.Elem()
 			}
 			switch ft.Kind() {
@@ -143,7 +143,7 @@ func collectYamlFields(t reflect.Type, prefix []int, info *yamlStructInfo, visit
 			continue
 		}
 		ft := e.typ
-		if ft.Kind() == reflect.Ptr {
+		if ft.Kind() == reflect.Pointer {
 			ft = ft.Elem()
 		}
 		sub := &yamlStructInfo{byName: map[string]int{}}
@@ -183,7 +183,7 @@ func appendIndex(prefix []int, i int) []int {
 // panicking when it meets a nil embedded pointer.
 func fieldByIndex(v reflect.Value, index []int) (reflect.Value, bool) {
 	for i, x := range index {
-		if i > 0 && v.Kind() == reflect.Ptr {
+		if i > 0 && v.Kind() == reflect.Pointer {
 			if v.IsNil() {
 				return reflect.Value{}, false
 			}

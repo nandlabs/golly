@@ -108,7 +108,7 @@ func yamlStrictRead(r io.Reader, v interface{}, strict, syntax bool) error {
 	}
 
 	var target reflect.Type
-	if rt := reflect.TypeOf(v); rt != nil && rt.Kind() == reflect.Ptr {
+	if rt := reflect.TypeOf(v); rt != nil && rt.Kind() == reflect.Pointer {
 		target = rt.Elem()
 	}
 	c := &yamlStrictChecker{strict: strict, syntax: syntax}
@@ -151,7 +151,7 @@ var (
 // known about the target (an interface, or no type at all) and opaque=true when
 // the type decodes itself, in which case its content is left untouched.
 func resolveYamlTarget(t reflect.Type) (base reflect.Type, opaque bool) {
-	for t != nil && t.Kind() == reflect.Ptr {
+	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	if t == nil || t.Kind() == reflect.Interface {
