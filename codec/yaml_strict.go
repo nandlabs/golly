@@ -119,7 +119,68 @@ func yamlStrictRead(r io.Reader, v interface{}, strict, syntax bool) error {
 
 	// Unknown keys were checked above, with paths. goccy's own
 	// DisallowUnknownField is not used: it panics on `,inline` map fields.
-	return wrapGoccyError(yaml.NodeToValue(body, v))
+	var opts []yaml.DecodeOption
+	if strict {
+		opts = append(opts,
+			yaml.CustomUnmarshaler[yaml.MapSlice](decodeStrictMapSlice),
+			yaml.CustomUnmarshaler[yaml.MapItem](decodeStrictMapItem))
+	}
+	return wrapGoccyError(yaml.NodeToValue(body, v, opts...))
+}
+
+// decodeStrictMapSlice decodes an ordered mapping under YamlStrict. goccy hands
+// it the mapping's YAML (aliases already resolved). Every key, at any depth,
+// keeps its source text as a string, and nested mappings become
+// yaml.MapSlice too, so their order is kept. Scalar values are resolved as
+// for interface{} targets.
+func decodeStrictMapSlice(dst *yaml.MapSlice, b []byte) error {
+	file, err := parser.ParseBytes(b, 0)
+	if err != nil {
+		return err
+	}
+	if len(file.Docs) == 0 || file.Docs[0].Body == nil {
+		*dst = nil
+		return nil
+	}
+	body := file.Docs[0].Body
+	verbatimKeys(body)
+	return yaml.NodeToValue(body, dst, yaml.UseOrderedMap())
+}
+
+func decodeStrictMapItem(dst *yaml.MapItem, b []byte) error {
+	var s yaml.MapSlice
+	if err := decodeStrictMapSlice(&s, b); err != nil {
+		return err
+	}
+	if len(s) != 1 {
+		return fmt.Errorf("yaml.MapItem needs a mapping with exactly one key, got %d", len(s))
+	}
+	*dst = s[0]
+	return nil
+}
+
+// verbatimKeys turns every scalar mapping key below node into a string node
+// holding its source text.
+func verbatimKeys(node ast.Node) {
+	switch n := node.(type) {
+	case *ast.MappingNode:
+		for _, mv := range n.Values {
+			verbatimKeys(mv)
+		}
+	case *ast.MappingValueNode:
+		if _, merge := n.Key.(*ast.MergeKeyNode); !merge {
+			n.Key = verbatimKeyNode(n.Key)
+		}
+		verbatimKeys(n.Value)
+	case *ast.SequenceNode:
+		for _, item := range n.Values {
+			verbatimKeys(item)
+		}
+	case *ast.AnchorNode:
+		verbatimKeys(n.Value)
+	case *ast.TagNode:
+		verbatimKeys(n.Value)
+	}
 }
 
 type yamlStrictChecker struct {
@@ -157,7 +218,7 @@ func resolveYamlTarget(t reflect.Type) (base reflect.Type, opaque bool) {
 	if t == nil || t.Kind() == reflect.Interface {
 		return nil, false
 	}
-	if t == timeType || t == durationType {
+	if t == timeType || t == durationType || t == mapSliceType || t == mapItemType {
 		return t, true
 	}
 	pt := reflect.PointerTo(t)

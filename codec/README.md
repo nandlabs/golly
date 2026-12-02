@@ -103,12 +103,26 @@ All are `bool` and default to `false`.
 
 | Option             | Effect                                                                                                                                                                                 |
 |:-------------------|:---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `YamlStrict`       | Read rejects keys the target struct does not declare (with key path, line and column), and a plain scalar decoded into a `string` keeps its source text: `code: 007` gives `"007"`, not `"7"`. |
+| `YamlStrict`       | Read rejects keys the target struct does not declare (with key path, line and column), and a plain scalar decoded into a `string` keeps its source text: `code: 007` gives `"007"`, not `"7"`. A `yaml.MapSlice` target keeps key order and key text. |
 | `YamlStrictSyntax` | Read rejects anchors, aliases, merge keys, tags and multi-document streams.                                                                                                           |
-| `YamlCanonical`    | Write emits canonical YAML: struct field order, sorted map keys, fixed two-space layout and quoting rules that do not change with the YAML library version.                          |
+| `YamlCanonical`    | Write emits canonical YAML: struct field order, sorted map keys, `yaml.MapSlice` in slice order, multi-line strings as literal blocks (`\|-`, `\|`, `\|+`), fixed two-space layout and quoting rules that do not change with the YAML library version. |
 
 In strict mode, errors are `*codec.YamlError` values with `Path`, `Line` and `Column`.
 A `null` value still decodes to the zero value, and `interface{}` targets are decoded as usual.
+
+Use `yaml.MapSlice` (from `github.com/goccy/go-yaml`) where key order is data, such as table columns.
+Under `YamlStrict`, every key below a `MapSlice` is kept as written (`007:` stays `"007"`) and nested mappings are `MapSlice` too; scalar values are resolved as for `interface{}`.
+`YamlCanonical` writes it in slice order:
+
+```go
+cols := yaml.MapSlice{{Key: "zeta", Value: 1}, {Key: "alpha", Value: "a\nb"}}
+// zeta: 1
+// alpha: |-
+//   a
+//   b
+```
+
+A multi-line string is written as a literal block unless it cannot be one (a line ending in a space, a tab or another control character, or no non-empty line); it is then double-quoted.
 
 ```go
 package main

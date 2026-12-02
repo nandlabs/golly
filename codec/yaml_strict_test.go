@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goccy/go-yaml"
 	"oss.nandlabs.io/golly/ioutils"
 )
 
@@ -342,7 +343,9 @@ nothing: null
 dur: "1m30s"
 at: "2024-01-02T03:04:05Z"
 unicode: "héllo\u2028\x01"
-multiline: "line1\nline2 \"q\"\\"
+multiline: |-
+  line1
+  line2 "q"\
 `
 
 func TestYamlCanonicalEncode(t *testing.T) {
@@ -449,5 +452,266 @@ func TestYamlCanonicalErrors(t *testing.T) {
 	x.Next = x
 	if _, err := c.EncodeToString(x); err == nil {
 		t.Error("expected error for cyclic value")
+	}
+}
+
+// ---- literal block scalars ----
+
+func TestYamlCanonicalBlockScalars(t *testing.T) {
+	type doc struct {
+		Body string   `yaml:"body"`
+		List []string `yaml:"list"`
+	}
+	cases := []struct {
+		name, in, want string
+	}{
+		{"strip", "a\nb", "body: |-\n  a\n  b\nlist: []\n"},
+		{"clip", "a\nb\n", "body: |\n  a\n  b\nlist: []\n"},
+		{"keep", "a\nb\n\n\n", "body: |+\n  a\n  b\n\n\nlist: []\n"},
+		{"single line with newline", "a\n", "body: |\n  a\nlist: []\n"},
+		{"indent indicator", "  code\nnext", "body: |2-\n    code\n  next\nlist: []\n"},
+		{"leading empty line then indented", "\n  x", "body: |2-\n\n    x\nlist: []\n"},
+		{"inner empty lines", "a\n\nb", "body: |-\n  a\n\n  b\nlist: []\n"},
+		{"yaml-looking content", "- x\nk: v # c\n---", "body: |-\n  - x\n  k: v # c\n  ---\nlist: []\n"},
+		{"unicode", "héllo\nwörld", "body: |-\n  héllo\n  wörld\nlist: []\n"},
+		// Fall back to double quotes.
+		{"trailing space on a line", "a \nb", "body: \"a \\nb\"\nlist: []\n"},
+		{"tab", "a\tb\nc", "body: \"a\\tb\\nc\"\nlist: []\n"},
+		{"carriage return", "a\r\nb", "body: \"a\\r\\nb\"\nlist: []\n"},
+		{"only line breaks", "\n\n", "body: \"\\n\\n\"\nlist: []\n"},
+		{"line separator", "a\u2028\nb", "body: \"a\\u2028\\nb\"\nlist: []\n"},
+	}
+	c := strictCodec(YamlCanonical, YamlStrict, YamlStrictSyntax)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := c.EncodeToString(doc{Body: tc.in, List: []string{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			var back doc
+			if err := c.DecodeString(got, &back); err != nil {
+				t.Fatal(err)
+			}
+			if back.Body != tc.in {
+				t.Errorf("decoded %q, want %q", back.Body, tc.in)
+			}
+			again, _ := c.EncodeToString(back)
+			if again != got {
+				t.Errorf("not byte-stable: %q", again)
+			}
+		})
+	}
+}
+
+func TestYamlCanonicalBlockScalarPositions(t *testing.T) {
+	v := map[string]interface{}{
+		"seq":    []interface{}{" a\nb", []interface{}{"c\nd"}, map[string]string{"k": "e\nf\n"}},
+		"nested": map[string]string{"x": "g\nh"},
+	}
+	c := strictCodec(YamlCanonical, YamlStrict)
+	got, err := c.EncodeToString(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `nested:
+  x: |-
+    g
+    h
+seq:
+  - |2-
+     a
+    b
+  - - |-
+      c
+      d
+  - k: |
+      e
+      f
+`
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	var back map[string]interface{}
+	if err = c.DecodeString(got, &back); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := c.EncodeToString(back); again != want {
+		t.Errorf("not byte-stable:\n%s", again)
+	}
+
+	top, err := c.EncodeToString(" x\ny\n")
+	if err != nil || top != "|2\n   x\n  y\n" {
+		t.Errorf("top-level: got %q, %v", top, err)
+	}
+	var s string
+	if err := c.DecodeString(top, &s); err != nil || s != " x\ny\n" {
+		t.Errorf("top-level decode: got %q, %v", s, err)
+	}
+}
+
+func TestYamlCanonicalBlockScalarKeysStayQuoted(t *testing.T) {
+	got, err := strictCodec(YamlCanonical).EncodeToString(map[string]int{"a\nb": 1})
+	if err != nil || got != "\"a\\nb\": 1\n" {
+		t.Errorf("got %q, %v", got, err)
+	}
+}
+
+// ---- yaml.MapSlice / yaml.MapItem ----
+
+type orderedDoc struct {
+	Name    string          `yaml:"name"`
+	Columns yaml.MapSlice   `yaml:"columns"`
+	First   yaml.MapItem    `yaml:"first"`
+	Rows    []yaml.MapSlice `yaml:"rows"`
+	Opt     *yaml.MapSlice  `yaml:"opt"`
+}
+
+const orderedWant = `name: t
+columns:
+  zeta: 1
+  alpha: "007"
+  "1.0": x
+  mid:
+    z: 1
+    a: 2
+first:
+  only: v
+rows:
+  - b: 1
+    a: 2
+opt: null
+`
+
+func sampleOrderedDoc() orderedDoc {
+	return orderedDoc{
+		Name: "t",
+		Columns: yaml.MapSlice{
+			{Key: "zeta", Value: uint64(1)},
+			{Key: "alpha", Value: "007"},
+			{Key: "1.0", Value: "x"},
+			{Key: "mid", Value: yaml.MapSlice{{Key: "z", Value: uint64(1)}, {Key: "a", Value: uint64(2)}}},
+		},
+		First: yaml.MapItem{Key: "only", Value: "v"},
+		Rows:  []yaml.MapSlice{{{Key: "b", Value: uint64(1)}, {Key: "a", Value: uint64(2)}}},
+	}
+}
+
+func TestYamlCanonicalMapSlice(t *testing.T) {
+	c := strictCodec(YamlCanonical, YamlStrict, YamlStrictSyntax)
+	got, err := c.EncodeToString(sampleOrderedDoc())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != orderedWant {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, orderedWant)
+	}
+	var back orderedDoc
+	if err = c.DecodeString(got, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(back, sampleOrderedDoc()) {
+		t.Errorf("round trip:\n got %#v\nwant %#v", back, sampleOrderedDoc())
+	}
+	if again, _ := c.EncodeToString(back); again != orderedWant {
+		t.Errorf("not byte-stable:\n%s", again)
+	}
+}
+
+func TestYamlStrictMapSliceKeepsKeyText(t *testing.T) {
+	in := "007: a\n1.0: b\ntrue: c\nnested:\n  010: 1\n  - : 2\nlist:\n  - 0x1: z\n"
+	in = strings.Replace(in, "  - : 2\n", "", 1)
+	var ms yaml.MapSlice
+	if err := strictCodec(YamlStrict).DecodeString(in, &ms); err != nil {
+		t.Fatal(err)
+	}
+	want := yaml.MapSlice{
+		{Key: "007", Value: "a"},
+		{Key: "1.0", Value: "b"},
+		{Key: "true", Value: "c"},
+		{Key: "nested", Value: yaml.MapSlice{{Key: "010", Value: uint64(1)}}},
+		{Key: "list", Value: []interface{}{yaml.MapSlice{{Key: "0x1", Value: "z"}}}},
+	}
+	if !reflect.DeepEqual(ms, want) {
+		t.Errorf("got  %#v\nwant %#v", ms, want)
+	}
+}
+
+func TestYamlStrictMapSliceScopeAndDefaults(t *testing.T) {
+	type mixed struct {
+		Ordered yaml.MapSlice          `yaml:"ordered"`
+		Plain   map[string]interface{} `yaml:"plain"`
+		Any     interface{}            `yaml:"any"`
+	}
+	in := "ordered:\n  b: {y: 1, x: 2}\nplain:\n  k: {y: 1}\nany:\n  k: 1\n"
+	var m mixed
+	if err := strictCodec(YamlStrict).DecodeString(in, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.Ordered[0].Value.(yaml.MapSlice); !ok {
+		t.Errorf("nested value in MapSlice is %T, want yaml.MapSlice", m.Ordered[0].Value)
+	}
+	// Ordered decoding stays scoped to MapSlice targets.
+	if _, ok := m.Plain["k"].(map[string]interface{}); !ok {
+		t.Errorf("plain nested value is %T", m.Plain["k"])
+	}
+	if _, ok := m.Any.(map[string]interface{}); !ok {
+		t.Errorf("any is %T", m.Any)
+	}
+
+	// Without YamlStrict, goccy's own MapSlice decoding is unchanged.
+	var ms yaml.MapSlice
+	if err := YamlCodec().DecodeString("007: a\n", &ms); err != nil || ms[0].Key != uint64(7) {
+		t.Errorf("default decoding changed: %#v %v", ms, err)
+	}
+
+	// Null and empty.
+	var d orderedDoc
+	if err := strictCodec(YamlStrict).DecodeString("columns: null\nopt: {}\n", &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.Columns != nil || d.Opt == nil || len(*d.Opt) != 0 {
+		t.Errorf("got %#v", d)
+	}
+}
+
+func TestYamlStrictMapSliceAliasesAndMerge(t *testing.T) {
+	in := "base: &b\n  x: 1\nordered:\n  <<: *b\n  y: 2\ncopy: *b\n"
+	var v struct {
+		Base    yaml.MapSlice `yaml:"base"`
+		Ordered yaml.MapSlice `yaml:"ordered"`
+		Copy    yaml.MapSlice `yaml:"copy"`
+	}
+	if err := strictCodec(YamlStrict).DecodeString(in, &v); err != nil {
+		t.Fatal(err)
+	}
+	want := yaml.MapSlice{{Key: "x", Value: uint64(1)}, {Key: "y", Value: uint64(2)}}
+	if !reflect.DeepEqual(v.Ordered, want) || !reflect.DeepEqual(v.Copy, v.Base) {
+		t.Errorf("got %#v", v)
+	}
+	if err := strictCodec(YamlStrict, YamlStrictSyntax).DecodeString(in, &v); err == nil {
+		t.Error("YamlStrictSyntax should reject the anchor")
+	}
+}
+
+func TestYamlMapSliceErrors(t *testing.T) {
+	c := strictCodec(YamlCanonical, YamlStrict)
+	if _, err := c.EncodeToString(yaml.MapSlice{{Key: "a", Value: 1}, {Key: "a", Value: 2}}); err == nil {
+		t.Error("expected duplicate key error")
+	}
+	if _, err := c.EncodeToString(yaml.MapSlice{{Key: nil, Value: 1}}); err == nil {
+		t.Error("expected nil key error")
+	}
+	var item yaml.MapItem
+	if err := c.DecodeString("a: 1\nb: 2\n", &item); err == nil {
+		t.Error("expected MapItem error for two keys")
+	}
+	var ms yaml.MapSlice
+	err := c.DecodeString("a: 1\na: 2\n", &ms)
+	var ye *YamlError
+	if !errors.As(err, &ye) {
+		t.Errorf("duplicate key: got %v", err)
 	}
 }

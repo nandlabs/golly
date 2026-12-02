@@ -23,11 +23,19 @@ import (
 //   - block style only, two-space indentation, sequences indented under their key;
 //   - struct fields in declaration order, map keys sorted (numerically for numeric keys);
 //   - empty collections as [] and {}, nil values as null;
+//   - yaml.MapSlice is written as a mapping in slice order, yaml.MapItem as a
+//     one-entry mapping;
 //   - a string is written plain only when it starts with a letter, '_' or '/',
 //     contains only ASCII letters, digits, ' ', '_', '-', '.' and '/', does not
-//     end with a space and is not a YAML 1.1 boolean or null word; every other
-//     string is double-quoted, escaping only '"', '\', control characters,
-//     U+2028, U+2029 and U+FEFF;
+//     end with a space and is not a YAML 1.1 boolean or null word;
+//   - a string value containing a line break is written as a literal block
+//     scalar: "|-" without a trailing line break, "|" with exactly one and "|+"
+//     with more; the indentation indicator 2 is added ("|2-") when the first
+//     non-empty line starts with a space. It is double-quoted instead when it
+//     has no non-empty line, a line ending in a space, or a character that
+//     double-quoting would escape other than the line break;
+//   - every other string is double-quoted, escaping only '"', '\', control
+//     characters, U+2028, U+2029 and U+FEFF; mapping keys are never block scalars;
 //   - floats use the shortest representation that round-trips, always with a
 //     '.' or an exponent; .inf, -.inf and .nan for the special values;
 //   - time.Duration is written as its String form, encoding.TextMarshaler
@@ -44,7 +52,8 @@ const (
 
 type ycNode struct {
 	kind   ycKind
-	text   string // scalar text, already quoted when needed
+	text   string // scalar text, already quoted when needed; block scalar header ("|2-") when lines != nil
+	lines  []string
 	items  []*ycNode
 	keys   []string // mapping keys, already quoted when needed
 	values []*ycNode
@@ -58,6 +67,8 @@ var (
 	ifaceMarshalerCtx = reflect.TypeOf((*yaml.InterfaceMarshalerContext)(nil)).Elem()
 	bytesMarshalerTyp = reflect.TypeOf((*yaml.BytesMarshaler)(nil)).Elem()
 	bytesMarshalerCtx = reflect.TypeOf((*yaml.BytesMarshalerContext)(nil)).Elem()
+	mapSliceType      = reflect.TypeOf(yaml.MapSlice{})
+	mapItemType       = reflect.TypeOf(yaml.MapItem{})
 )
 
 func encodeCanonicalYAML(v interface{}) ([]byte, error) {
@@ -68,8 +79,7 @@ func encodeCanonicalYAML(v interface{}) ([]byte, error) {
 	var b bytes.Buffer
 	switch {
 	case n.kind == ycScalar:
-		b.WriteString(n.text)
-		b.WriteByte('\n')
+		ycWriteScalar(&b, n, 2)
 	case n.kind == ycSeq && len(n.items) == 0:
 		b.WriteString("[]\n")
 	case n.kind == ycMap && len(n.keys) == 0:
@@ -107,8 +117,16 @@ func ycBuild(v reflect.Value, depth int) (*ycNode, error) {
 	if !v.IsValid() {
 		return ycNull, nil
 	}
-	if v.Type() == durationType {
+	switch v.Type() {
+	case durationType:
 		return ycString(time.Duration(v.Int()).String())
+	case mapSliceType:
+		if v.IsNil() {
+			return ycNull, nil
+		}
+		return ycBuildMapSlice(v.Interface().(yaml.MapSlice), depth)
+	case mapItemType:
+		return ycBuildMapSlice(yaml.MapSlice{v.Interface().(yaml.MapItem)}, depth)
 	}
 	if m, ok := marshalerOf(v, ifaceMarshalerCtx); ok {
 		out, err := m.Interface().(yaml.InterfaceMarshalerContext).MarshalYAML(context.Background())
@@ -244,6 +262,42 @@ func ycBuildStruct(v reflect.Value, depth int) (*ycNode, error) {
 	return n, nil
 }
 
+// ycBuildMapSlice writes the items of s as a mapping, in slice order.
+func ycBuildMapSlice(s yaml.MapSlice, depth int) (*ycNode, error) {
+	n := &ycNode{kind: ycMap}
+	seen := make(map[string]bool, len(s))
+	for _, item := range s {
+		k := reflect.ValueOf(item.Key)
+		if !k.IsValid() {
+			return nil, fmt.Errorf("yaml: canonical encoding does not support nil yaml.MapSlice keys")
+		}
+		for k.Kind() == reflect.Interface && !k.IsNil() {
+			k = k.Elem()
+		}
+		text, isNum, err := ycKeyText(k)
+		if err != nil {
+			return nil, err
+		}
+		if seen[text] {
+			return nil, fmt.Errorf("yaml: duplicate yaml.MapSlice key %q", text)
+		}
+		seen[text] = true
+		quoted := text
+		if k.Kind() == reflect.String || !isNum && k.Kind() != reflect.Bool {
+			if quoted, err = ycQuote(text); err != nil {
+				return nil, err
+			}
+		}
+		child, err := ycBuild(reflect.ValueOf(item.Value), depth+1)
+		if err != nil {
+			return nil, err
+		}
+		n.keys = append(n.keys, quoted)
+		n.values = append(n.values, child)
+	}
+	return n, nil
+}
+
 type ycEntry struct {
 	key    reflect.Value
 	text   string // raw key text, used for sorting and for skip
@@ -347,6 +401,9 @@ func ycNumberOrBool(v reflect.Value) string {
 }
 
 func ycString(s string) (*ycNode, error) {
+	if lines, header, ok := ycBlock(s); ok {
+		return &ycNode{kind: ycScalar, text: header, lines: lines}, nil
+	}
 	q, err := ycQuote(s)
 	if err != nil {
 		return nil, err
@@ -415,6 +472,54 @@ func ycQuote(s string) (string, error) {
 	return b.String(), nil
 }
 
+// ycNeedsEscape reports whether double-quoting escapes r (see ycQuote).
+func ycNeedsEscape(r rune) bool {
+	return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x2028 || r == 0x2029 || r == 0xfeff
+}
+
+// ycBlock returns the lines and header of s written as a literal block
+// scalar, or ok=false when s has no line break or cannot be written as one.
+func ycBlock(s string) (lines []string, header string, ok bool) {
+	if !strings.Contains(s, "\n") || !utf8.ValidString(s) {
+		return nil, "", false
+	}
+	for _, r := range s {
+		if r != '\n' && ycNeedsEscape(r) {
+			return nil, "", false
+		}
+	}
+	body := strings.TrimRight(s, "\n")
+	trailing := len(s) - len(body)
+	lines = strings.Split(body, "\n")
+	firstContent := ""
+	for _, l := range lines {
+		if strings.HasSuffix(l, " ") {
+			return nil, "", false
+		}
+		if firstContent == "" && l != "" {
+			firstContent = l
+		}
+	}
+	if firstContent == "" {
+		return nil, "", false
+	}
+	header = "|"
+	if firstContent[0] == ' ' {
+		header += "2"
+	}
+	switch trailing {
+	case 0:
+		header += "-"
+	case 1:
+	default:
+		header += "+"
+		for i := 1; i < trailing; i++ {
+			lines = append(lines, "")
+		}
+	}
+	return lines, header, true
+}
+
 func ycIsZero(v reflect.Value) bool {
 	if (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) && v.IsNil() {
 		return true
@@ -450,8 +555,7 @@ func ycWriteValue(b *bytes.Buffer, n *ycNode, indent int, inSeq bool) {
 	switch {
 	case n.kind == ycScalar:
 		b.WriteByte(' ')
-		b.WriteString(n.text)
-		b.WriteByte('\n')
+		ycWriteScalar(b, n, indent+2)
 	case n.kind == ycSeq && len(n.items) == 0:
 		b.WriteString(" []\n")
 	case n.kind == ycMap && len(n.keys) == 0:
@@ -471,6 +575,20 @@ func ycWriteValue(b *bytes.Buffer, n *ycNode, indent int, inSeq bool) {
 		} else {
 			ycWriteMap(b, n, indent+2, false)
 		}
+	}
+}
+
+// ycWriteScalar writes a scalar and its line break. A block scalar's lines are
+// indented by contentIndent; its empty lines carry no spaces.
+func ycWriteScalar(b *bytes.Buffer, n *ycNode, contentIndent int) {
+	b.WriteString(n.text)
+	b.WriteByte('\n')
+	for _, l := range n.lines {
+		if l != "" {
+			ycIndent(b, contentIndent)
+			b.WriteString(l)
+		}
+		b.WriteByte('\n')
 	}
 }
 

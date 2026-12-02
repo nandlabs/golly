@@ -16,7 +16,10 @@ const (
 	//   - a plain scalar decoded into a string keeps its source text, so
 	//     `code: 007` gives "007" and `version: 1.0` gives "1.0" instead of
 	//     being resolved to a number first (null still decodes to "");
-	//   - errors are *YamlError values carrying line and column.
+	//   - errors are *YamlError values carrying line and column;
+	//   - a yaml.MapSlice or yaml.MapItem target keeps the document's key
+	//     order: every key below it keeps its source text as a string, and
+	//     nested mappings become yaml.MapSlice too.
 	// Targets of type interface{} carry no type information and are decoded
 	// as usual. Read decodes the first document of the stream.
 	YamlStrict = "YamlStrict"
@@ -24,8 +27,10 @@ const (
 	// multi-document streams. It can be combined with YamlStrict or used alone.
 	YamlStrictSyntax = "YamlStrictSyntax"
 	// YamlCanonical makes Write produce canonical YAML: struct fields in
-	// declaration order, sorted map keys, two-space block style and fixed
-	// quoting rules that do not depend on the YAML library version. Its output
+	// declaration order, sorted map keys, yaml.MapSlice in slice order,
+	// multi-line strings as literal block scalars, two-space block style and
+	// fixed quoting rules that do not depend on the YAML library version (see
+	// yaml_canonical.go for the exact rules). Its output
 	// decodes back to the same value with YamlStrict, and re-encoding a decoded
 	// canonical document gives the same bytes.
 	YamlCanonical = "YamlCanonical"
