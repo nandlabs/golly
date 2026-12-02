@@ -29,13 +29,7 @@ type xmlRW struct {
 //   - error: An error if the encoding or writing process fails, otherwise nil.
 func (x *xmlRW) Write(v interface{}, w io.Writer) error {
 	encoder := xml.NewEncoder(w)
-	var prettyPrint = false
-	if x.options != nil {
-		if opt, ok := x.options[PrettyPrint]; ok {
-			prettyPrint = opt.(bool)
-		}
-	}
-	if prettyPrint {
+	if boolOption(x.options, PrettyPrint) {
 		encoder.Indent(xmlPrettyPrintPrefix, xmlPrettyPrintIndent)
 	}
 	return encoder.Encode(v)

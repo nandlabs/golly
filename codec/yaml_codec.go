@@ -43,11 +43,7 @@ type yamlRW struct {
 }
 
 func (y *yamlRW) boolOption(key string) bool {
-	if y.options == nil {
-		return false
-	}
-	b, _ := y.options[key].(bool)
-	return b
+	return boolOption(y.options, key)
 }
 
 // Write encodes the given value v into YAML format and writes it to the provided io.Writer w.
