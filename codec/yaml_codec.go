@@ -20,6 +20,8 @@ const (
 	//   - a plain scalar decoded into a string keeps its source text, so
 	//     `code: 007` gives "007" and `version: 1.0` gives "1.0" instead of
 	//     being resolved to a number first (null still decodes to "");
+	//   - a scalar tagged `!!str` is always the string of its source text
+	//     (`!!str 007` is "007", `!!str null` is "null"), for any target;
 	//   - errors are *YamlError values carrying line and column;
 	//   - a yaml.MapSlice or yaml.MapItem target keeps the document's key
 	//     order: every key below it keeps its source text as a string, and

@@ -111,7 +111,7 @@ func yamlStrictRead(r io.Reader, v interface{}, strict, syntax bool) error {
 	if rt := reflect.TypeOf(v); rt != nil && rt.Kind() == reflect.Pointer {
 		target = rt.Elem()
 	}
-	c := &yamlStrictChecker{strict: strict, syntax: syntax}
+	c := newYamlStrictChecker(strict, syntax)
 	body := c.walk(file.Docs[0].Body, target, "$")
 	if len(c.errs) > 0 {
 		return errors.Join(c.errs...)
@@ -121,72 +121,34 @@ func yamlStrictRead(r io.Reader, v interface{}, strict, syntax bool) error {
 	// DisallowUnknownField is not used: it panics on `,inline` map fields.
 	var opts []yaml.DecodeOption
 	if strict {
-		opts = append(opts,
-			yaml.CustomUnmarshaler[yaml.MapSlice](decodeStrictMapSlice),
-			yaml.CustomUnmarshaler[yaml.MapItem](decodeStrictMapItem))
+		opts = c.orderedUnmarshalers()
 	}
 	return wrapGoccyError(yaml.NodeToValue(body, v, opts...))
-}
-
-// decodeStrictMapSlice decodes an ordered mapping under YamlStrict. goccy hands
-// it the mapping's YAML (aliases already resolved). Every key, at any depth,
-// keeps its source text as a string, and nested mappings become
-// yaml.MapSlice too, so their order is kept. Scalar values are resolved as
-// for interface{} targets.
-func decodeStrictMapSlice(dst *yaml.MapSlice, b []byte) error {
-	file, err := parser.ParseBytes(b, 0)
-	if err != nil {
-		return err
-	}
-	if len(file.Docs) == 0 || file.Docs[0].Body == nil {
-		*dst = nil
-		return nil
-	}
-	body := file.Docs[0].Body
-	verbatimKeys(body)
-	return yaml.NodeToValue(body, dst, yaml.UseOrderedMap())
-}
-
-func decodeStrictMapItem(dst *yaml.MapItem, b []byte) error {
-	var s yaml.MapSlice
-	if err := decodeStrictMapSlice(&s, b); err != nil {
-		return err
-	}
-	if len(s) != 1 {
-		return fmt.Errorf("yaml.MapItem needs a mapping with exactly one key, got %d", len(s))
-	}
-	*dst = s[0]
-	return nil
-}
-
-// verbatimKeys turns every scalar mapping key below node into a string node
-// holding its source text.
-func verbatimKeys(node ast.Node) {
-	switch n := node.(type) {
-	case *ast.MappingNode:
-		for _, mv := range n.Values {
-			verbatimKeys(mv)
-		}
-	case *ast.MappingValueNode:
-		if _, merge := n.Key.(*ast.MergeKeyNode); !merge {
-			n.Key = verbatimKeyNode(n.Key)
-		}
-		verbatimKeys(n.Value)
-	case *ast.SequenceNode:
-		for _, item := range n.Values {
-			verbatimKeys(item)
-		}
-	case *ast.AnchorNode:
-		verbatimKeys(n.Value)
-	case *ast.TagNode:
-		verbatimKeys(n.Value)
-	}
 }
 
 type yamlStrictChecker struct {
 	strict bool
 	syntax bool
 	errs   []error
+
+	// anchors maps anchor names to their (original) nodes, for ordered values.
+	anchors map[string]ast.Node
+	// orderedAnchors are anchors whose value became a yaml.MapSlice placeholder;
+	// hiddenAnchors are anchors defined inside such a value. goccy cannot
+	// resolve either for other targets, so reusing them there is an error.
+	orderedAnchors map[string]bool
+	hiddenAnchors  map[string]bool
+	orderedValues  []interface{}
+}
+
+func newYamlStrictChecker(strict, syntax bool) *yamlStrictChecker {
+	return &yamlStrictChecker{
+		strict:         strict,
+		syntax:         syntax,
+		anchors:        map[string]ast.Node{},
+		orderedAnchors: map[string]bool{},
+		hiddenAnchors:  map[string]bool{},
+	}
 }
 
 func (c *yamlStrictChecker) fail(tk *token.Token, path, format string, args ...interface{}) {
@@ -238,6 +200,9 @@ func (c *yamlStrictChecker) walk(node ast.Node, t reflect.Type, path string) ast
 		return nil
 	}
 	base, opaque := resolveYamlTarget(t)
+	if c.strict && (base == mapSliceType || base == mapItemType) {
+		return c.orderedPlaceholder(node, base, path)
+	}
 	if opaque {
 		// The type decodes itself; only enforce the syntax rules below it.
 		base = nil
@@ -247,21 +212,43 @@ func (c *yamlStrictChecker) walk(node ast.Node, t reflect.Type, path string) ast
 		if c.syntax {
 			c.fail(n.GetToken(), path, "anchors are not allowed")
 		}
+		c.anchors[anchorName(n)] = n.Value
 		n.Value = c.walk(n.Value, t, path)
 		return n
 	case *ast.AliasNode:
 		if c.syntax {
 			c.fail(n.GetToken(), path, "aliases are not allowed")
 		}
+		switch name := aliasName(n); {
+		case c.orderedAnchors[name]:
+			c.fail(n.GetToken(), path, "anchor %q holds a yaml.MapSlice value and cannot be reused for another type", name)
+		case c.hiddenAnchors[name]:
+			c.fail(n.GetToken(), path, "anchor %q is defined inside a yaml.MapSlice value and cannot be used outside it", name)
+		}
 		return n
 	case *ast.TagNode:
 		if c.syntax {
 			c.fail(n.GetToken(), path, "tags are not allowed")
 		}
-		// An explicit tag is explicit typing: leave a tagged scalar alone.
-		switch n.Value.(type) {
+		switch v := n.Value.(type) {
 		case *ast.MappingNode, *ast.MappingValueNode, *ast.SequenceNode:
 			n.Value = c.walk(n.Value, t, path)
+		case *ast.NullNode:
+			// `!!str null` is the string "null".
+			if c.strict && isStrTag(n) {
+				if tk := v.GetToken(); tk != nil && tk.Value != "" {
+					cp := *tk
+					cp.Type = token.StringType
+					return &ast.StringNode{BaseNode: v.BaseNode, Token: &cp, Value: tk.Value}
+				}
+			}
+		default:
+			// `!!str 007` is the string "007" whatever the target; goccy would
+			// resolve the number first. Other tags are explicit typing and are
+			// left alone.
+			if c.strict && isStrTag(n) {
+				return verbatimStringNode(v)
+			}
 		}
 		return n
 	case *ast.MappingNode:
@@ -289,6 +276,9 @@ func (c *yamlStrictChecker) walk(node ast.Node, t reflect.Type, path string) ast
 }
 
 func (c *yamlStrictChecker) walkPair(mv *ast.MappingValueNode, base reflect.Type, opaque bool, path string) {
+	if mv != nil {
+		unwrapExplicitKey(mv)
+	}
 	if mv == nil {
 		return
 	}
@@ -338,6 +328,22 @@ func (c *yamlStrictChecker) walkPair(mv *ast.MappingValueNode, base reflect.Type
 		valueType = base.Elem()
 	}
 	mv.Value = c.walk(mv.Value, valueType, childPath)
+}
+
+func isStrTag(n *ast.TagNode) bool {
+	return n.Start != nil && n.Start.Value == string(token.StringTag)
+}
+
+// unwrapExplicitKey turns an explicit scalar key (`? key`) into the plain key
+// it stands for, so it is checked and decoded like any other key.
+func unwrapExplicitKey(mv *ast.MappingValueNode) {
+	if mk, ok := mv.Key.(*ast.MappingKeyNode); ok {
+		if inner, ok := mk.Value.(ast.MapKeyNode); ok {
+			if _, scalar := yamlKeyText(inner); scalar {
+				mv.Key = inner
+			}
+		}
+	}
 }
 
 // yamlKeyText returns the text of a scalar mapping key.

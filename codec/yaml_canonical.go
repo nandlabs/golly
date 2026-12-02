@@ -24,7 +24,8 @@ import (
 //   - struct fields in declaration order, map keys sorted (numerically for numeric keys);
 //   - empty collections as [] and {}, nil values as null;
 //   - yaml.MapSlice is written as a mapping in slice order, yaml.MapItem as a
-//     one-entry mapping;
+//     one-entry mapping; their keys are always written as strings (key 0 as
+//     "0"), matching how YamlStrict reads them;
 //   - a string is written plain only when it starts with a letter, '_' or '/',
 //     contains only ASCII letters, digits, ' ', '_', '-', '.' and '/', does not
 //     end with a space and is not a YAML 1.1 boolean or null word;
@@ -274,7 +275,7 @@ func ycBuildMapSlice(s yaml.MapSlice, depth int) (*ycNode, error) {
 		for k.Kind() == reflect.Interface && !k.IsNil() {
 			k = k.Elem()
 		}
-		text, isNum, err := ycKeyText(k)
+		text, _, err := ycKeyText(k)
 		if err != nil {
 			return nil, err
 		}
@@ -282,11 +283,12 @@ func ycBuildMapSlice(s yaml.MapSlice, depth int) (*ycNode, error) {
 			return nil, fmt.Errorf("yaml: duplicate yaml.MapSlice key %q", text)
 		}
 		seen[text] = true
-		quoted := text
-		if k.Kind() == reflect.String || !isNum && k.Kind() != reflect.Bool {
-			if quoted, err = ycQuote(text); err != nil {
-				return nil, err
-			}
+		// MapSlice keys are written as strings, as YamlStrict reads them back:
+		// key 0 is written "0", so re-encoding a decoded document gives the
+		// same bytes.
+		quoted, err := ycQuote(text)
+		if err != nil {
+			return nil, err
 		}
 		child, err := ycBuild(reflect.ValueOf(item.Value), depth+1)
 		if err != nil {

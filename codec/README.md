@@ -112,7 +112,7 @@ A `null` value still decodes to the zero value, and `interface{}` targets are de
 
 Use `yaml.MapSlice` (from `github.com/goccy/go-yaml`) where key order is data, such as table columns.
 Under `YamlStrict`, every key below a `MapSlice` is kept as written (`007:` stays `"007"`) and nested mappings are `MapSlice` too; scalar values are resolved as for `interface{}`.
-`YamlCanonical` writes it in slice order:
+`YamlCanonical` writes it in slice order, with every key written as a string (`0` as `"0"`), so a decoded document re-encodes to the same bytes:
 
 ```go
 cols := yaml.MapSlice{{Key: "zeta", Value: 1}, {Key: "alpha", Value: "a\nb"}}
