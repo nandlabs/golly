@@ -175,6 +175,11 @@ func YamlCodec() Codec {
 //   - err: An error if the content type is unsupported.
 func Get(contentType string, options map[string]interface{}) (c Codec, err error) {
 
+	if options == nil {
+		// The reader/writers share this map with the codec, so options set later
+		// through SetOption reach them too.
+		options = make(map[string]interface{})
+	}
 	bc := &BaseCodec{
 		options: options,
 	}

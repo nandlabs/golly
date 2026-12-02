@@ -1,0 +1,453 @@
+package codec
+
+import (
+	"errors"
+	"io"
+	"math"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"oss.nandlabs.io/golly/ioutils"
+)
+
+type strictItem struct {
+	Name  string `yaml:"name"`
+	Count int    `yaml:"count"`
+}
+
+type strictSpec struct {
+	Code    string            `yaml:"code"`
+	Version string            `yaml:"version"`
+	Enabled string            `yaml:"enabled"`
+	Ratio   float64           `yaml:"ratio"`
+	Ptr     *string           `yaml:"ptr"`
+	Items   []strictItem      `yaml:"items"`
+	Labels  map[string]string `yaml:"labels"`
+	Any     interface{}       `yaml:"any"`
+}
+
+func strictCodec(opts ...string) Codec {
+	c, _ := Get(ioutils.MimeTextYAML, nil)
+	for _, o := range opts {
+		c.SetOption(o, true)
+	}
+	return c
+}
+
+func TestYamlDefaultUnchanged(t *testing.T) {
+	var s strictSpec
+	err := YamlCodec().DecodeString("code: 007\nversion: 1.0\nunknown: x\n", &s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Code != "7" || s.Version != "1" {
+		t.Errorf("default decoding changed: %+v", s)
+	}
+}
+
+func TestYamlStrictPreservesScalarText(t *testing.T) {
+	in := `code: 007
+version: 1.0
+enabled: yes
+ratio: 1.5
+ptr: 0x1F
+items:
+  - name: 010
+    count: 3
+labels:
+  build: 1e3
+  on: true
+any: 007
+`
+	var s strictSpec
+	if err := strictCodec(YamlStrict).DecodeString(in, &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Code != "007" || s.Version != "1.0" || s.Enabled != "yes" {
+		t.Errorf("scalars not preserved: %+v", s)
+	}
+	if s.Ratio != 1.5 {
+		t.Errorf("ratio = %v", s.Ratio)
+	}
+	if s.Ptr == nil || *s.Ptr != "0x1F" {
+		t.Errorf("ptr = %v", s.Ptr)
+	}
+	if len(s.Items) != 1 || s.Items[0].Name != "010" || s.Items[0].Count != 3 {
+		t.Errorf("items = %+v", s.Items)
+	}
+	if s.Labels["build"] != "1e3" || s.Labels["on"] != "true" {
+		t.Errorf("labels = %v", s.Labels)
+	}
+	// interface{} targets carry no type: usual resolution applies.
+	if s.Any != uint64(7) {
+		t.Errorf("any = %#v", s.Any)
+	}
+}
+
+func TestYamlStrictNullAndQuoted(t *testing.T) {
+	var s strictSpec
+	if err := strictCodec(YamlStrict).DecodeString("code: ~\nversion: \"1.0\"\nptr: null\n", &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Code != "" || s.Version != "1.0" || s.Ptr != nil {
+		t.Errorf("got %+v", s)
+	}
+}
+
+func TestYamlStrictMapKeys(t *testing.T) {
+	var m map[string]int
+	if err := strictCodec(YamlStrict).DecodeString("007: 1\n1.0: 2\n", &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["007"] != 1 || m["1.0"] != 2 {
+		t.Errorf("got %v", m)
+	}
+}
+
+func TestYamlStrictUnknownFields(t *testing.T) {
+	in := "code: a\nitems:\n  - name: x\n    cuont: 1\ntypo: 2\n"
+	var s strictSpec
+	err := strictCodec(YamlStrict).DecodeString(in, &s)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	var ye *YamlError
+	if !errors.As(err, &ye) {
+		t.Fatalf("not a YamlError: %T %v", err, err)
+	}
+	if ye.Path != "$.items[0].cuont" || ye.Line != 4 || ye.Column != 5 {
+		t.Errorf("first error = %+v", ye)
+	}
+	msg := err.Error()
+	for _, want := range []string{"line 4, column 5: $.items[0].cuont: unknown field \"cuont\"", "line 5, column 1: $.typo"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q does not contain %q", msg, want)
+		}
+	}
+}
+
+func TestYamlStrictUnknownKeyPathQuoting(t *testing.T) {
+	var s strictItem
+	err := strictCodec(YamlStrict).DecodeString("\"a.b\": 1\n", &s)
+	var ye *YamlError
+	if !errors.As(err, &ye) || ye.Path != `$["a.b"]` {
+		t.Fatalf("got %v", err)
+	}
+}
+
+type StrictBase struct {
+	ID string `yaml:"id"`
+}
+
+type strictInline struct {
+	StrictBase `yaml:",inline"`
+	Name       string `yaml:"name"`
+}
+
+type strictCatchAll struct {
+	Name  string            `yaml:"name"`
+	Extra map[string]string `yaml:",inline"`
+}
+
+func TestYamlStrictInline(t *testing.T) {
+	var s strictInline
+	if err := strictCodec(YamlStrict).DecodeString("id: 0012\nname: n\n", &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.ID != "0012" || s.Name != "n" {
+		t.Errorf("got %+v", s)
+	}
+	if err := strictCodec(YamlStrict).DecodeString("id: 1\nnope: 1\n", &s); err == nil {
+		t.Error("expected unknown field error")
+	}
+
+	var c strictCatchAll
+	if err := strictCodec(YamlStrict).DecodeString("name: a\nother: 1.0\n", &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Extra["other"] != "1.0" {
+		t.Errorf("got %+v", c)
+	}
+}
+
+type strictTimes struct {
+	At  time.Time     `yaml:"at"`
+	Dur time.Duration `yaml:"dur"`
+}
+
+func TestYamlStrictSelfDecodingTypes(t *testing.T) {
+	var s strictTimes
+	if err := strictCodec(YamlStrict).DecodeString("at: 2024-01-02T03:04:05Z\ndur: 1m30s\n", &s); err != nil {
+		t.Fatal(err)
+	}
+	if !s.At.Equal(time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)) || s.Dur != 90*time.Second {
+		t.Errorf("got %+v", s)
+	}
+}
+
+func TestYamlStrictTypeErrorHasPosition(t *testing.T) {
+	var s strictItem
+	err := strictCodec(YamlStrict).DecodeString("name: a\ncount: [1]\n", &s)
+	var ye *YamlError
+	if !errors.As(err, &ye) || ye.Line != 2 {
+		t.Fatalf("got %#v", err)
+	}
+}
+
+func TestYamlStrictSyntax(t *testing.T) {
+	cases := map[string]string{
+		"anchor":   "a: &x 1\n",
+		"alias":    "a: &x 1\nb: *x\n",
+		"merge":    "base: &b\n  a: 1\nc:\n  <<: *b\n",
+		"tag":      "a: !!str 1\n",
+		"multidoc": "a: 1\n---\nb: 2\n",
+	}
+	for name, in := range cases {
+		t.Run(name, func(t *testing.T) {
+			var v map[string]interface{}
+			err := strictCodec(YamlStrictSyntax).DecodeString(in, &v)
+			var ye *YamlError
+			if !errors.As(err, &ye) || ye.Line == 0 {
+				t.Fatalf("got %v", err)
+			}
+			// Without the option the same input is accepted.
+			if err := strictCodec(YamlStrict).DecodeString(in, &v); err != nil {
+				t.Errorf("YamlStrict alone rejected %s: %v", name, err)
+			}
+		})
+	}
+	var v map[string]interface{}
+	if err := strictCodec(YamlStrictSyntax).DecodeString("---\na: 1\n", &v); err != nil {
+		t.Errorf("single document with header rejected: %v", err)
+	}
+}
+
+func TestYamlStrictEmpty(t *testing.T) {
+	var v map[string]interface{}
+	if err := strictCodec(YamlStrict).DecodeString("# nothing\n", &v); err != io.EOF {
+		t.Errorf("got %v, want io.EOF", err)
+	}
+}
+
+func TestYamlStrictSyntaxError(t *testing.T) {
+	var v map[string]interface{}
+	err := strictCodec(YamlStrict).DecodeString("a: [1\n", &v)
+	var ye *YamlError
+	if !errors.As(err, &ye) || ye.Line == 0 {
+		t.Fatalf("got %#v", err)
+	}
+}
+
+func TestYamlOptionsViaGetMap(t *testing.T) {
+	c, err := Get(ioutils.MimeTextYAML, map[string]interface{}{YamlStrict: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s strictItem
+	if err := c.DecodeString("name: 007\n", &s); err != nil || s.Name != "007" {
+		t.Errorf("got %+v, %v", s, err)
+	}
+	// A wrongly typed option value is ignored rather than panicking.
+	c.SetOption(YamlStrict, "yes")
+	if err := c.DecodeString("name: 007\n", &s); err != nil || s.Name != "7" {
+		t.Errorf("got %+v, %v", s, err)
+	}
+}
+
+// ---- canonical encoder ----
+
+type canonInner struct {
+	B string `yaml:"b"`
+	A int    `yaml:"a"`
+}
+
+type canonDoc struct {
+	Name     string            `yaml:"name"`
+	Code     string            `yaml:"code"`
+	Version  string            `yaml:"version"`
+	Flag     bool              `yaml:"flag"`
+	Ratio    float64           `yaml:"ratio"`
+	Whole    float64           `yaml:"whole"`
+	Note     string            `yaml:"note,omitempty"`
+	Tags     []string          `yaml:"tags"`
+	Empty    []string          `yaml:"empty"`
+	Inner    canonInner        `yaml:"inner"`
+	Items    []canonInner      `yaml:"items"`
+	Matrix   [][]int           `yaml:"matrix"`
+	Labels   map[string]string `yaml:"labels"`
+	Nums     map[int]string    `yaml:"nums"`
+	Nothing  *canonInner       `yaml:"nothing"`
+	Dur      time.Duration     `yaml:"dur"`
+	At       time.Time         `yaml:"at"`
+	Unicode  string            `yaml:"unicode"`
+	Multline string            `yaml:"multiline"`
+}
+
+func sampleCanonDoc() canonDoc {
+	return canonDoc{
+		Name:     "service-a",
+		Code:     "007",
+		Version:  "1.0",
+		Flag:     true,
+		Ratio:    0.25,
+		Whole:    3,
+		Tags:     []string{"yes", "plain text", "a: b", ""},
+		Empty:    []string{},
+		Inner:    canonInner{B: "x", A: 1},
+		Items:    []canonInner{{B: "p", A: 1}, {B: "q", A: 2}},
+		Matrix:   [][]int{{1, 2}, {3}},
+		Labels:   map[string]string{"zeta": "1", "alpha": "z", "Mid": "m"},
+		Nums:     map[int]string{10: "ten", 9: "nine"},
+		Dur:      90 * time.Second,
+		At:       time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC),
+		Unicode:  "héllo \x01",
+		Multline: "line1\nline2 \"q\"\\",
+	}
+}
+
+const canonWant = `name: service-a
+code: "007"
+version: "1.0"
+flag: true
+ratio: 0.25
+whole: 3.0
+tags:
+  - "yes"
+  - plain text
+  - "a: b"
+  - ""
+empty: []
+inner:
+  b: x
+  a: 1
+items:
+  - b: p
+    a: 1
+  - b: q
+    a: 2
+matrix:
+  - - 1
+    - 2
+  - - 3
+labels:
+  Mid: m
+  alpha: z
+  zeta: "1"
+nums:
+  9: nine
+  10: ten
+nothing: null
+dur: "1m30s"
+at: "2024-01-02T03:04:05Z"
+unicode: "héllo\u2028\x01"
+multiline: "line1\nline2 \"q\"\\"
+`
+
+func TestYamlCanonicalEncode(t *testing.T) {
+	c := strictCodec(YamlCanonical)
+	got, err := c.EncodeToString(sampleCanonDoc())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != canonWant {
+		t.Errorf("got:\n%s\nwant:\n%s", got, canonWant)
+	}
+}
+
+func TestYamlCanonicalRoundTrip(t *testing.T) {
+	c := strictCodec(YamlCanonical, YamlStrict, YamlStrictSyntax)
+	want := sampleCanonDoc()
+	var got canonDoc
+	if err := c.DecodeString(canonWant, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Empty == nil {
+		got.Empty = []string{} // [] decodes to an empty slice either way
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("round trip:\n got %+v\nwant %+v", got, want)
+	}
+	again, err := c.EncodeToString(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != canonWant {
+		t.Errorf("re-encoding is not byte-stable:\n%s", again)
+	}
+}
+
+func TestYamlCanonicalScalars(t *testing.T) {
+	c := strictCodec(YamlCanonical)
+	cases := []struct {
+		v    interface{}
+		want string
+	}{
+		{nil, "null\n"},
+		{"", "\"\"\n"},
+		{"Null", "\"Null\"\n"},
+		{"trailing ", "\"trailing \"\n"},
+		{"/path/to.x", "/path/to.x\n"},
+		{"-dash", "\"-dash\"\n"},
+		{".inf", "\".inf\"\n"},
+		{math.Inf(1), ".inf\n"},
+		{math.Inf(-1), "-.inf\n"},
+		{math.NaN(), ".nan\n"},
+		{1e21, "1e+21\n"},
+		{float32(0.1), "0.1\n"},
+		{uint8(7), "7\n"},
+		{map[string]int{}, "{}\n"},
+		{[]int{}, "[]\n"},
+		{map[string]interface{}{"b": []interface{}{map[string]int{"x": 1, "y": 2}}, "a": nil},
+			"a: null\nb:\n  - x: 1\n    \"y\": 2\n"},
+	}
+	for _, tc := range cases {
+		got, err := c.EncodeToString(tc.v)
+		if err != nil {
+			t.Errorf("%#v: %v", tc.v, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("%#v: got %q, want %q", tc.v, got, tc.want)
+		}
+	}
+}
+
+func TestYamlCanonicalInlineAndOmit(t *testing.T) {
+	type withInline struct {
+		StrictBase `yaml:",inline"`
+		Name       string            `yaml:"name"`
+		Skip       string            `yaml:"-"`
+		Zero       int               `yaml:"zero,omitzero"`
+		Extra      map[string]string `yaml:",inline"`
+	}
+	v := withInline{StrictBase: StrictBase{ID: "1"}, Name: "n", Skip: "s", Extra: map[string]string{"name": "dup", "z": "1", "b": "2"}}
+	got, err := strictCodec(YamlCanonical).EncodeToString(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "id: \"1\"\nname: \"n\"\nb: \"2\"\nz: \"1\"\n"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestYamlCanonicalErrors(t *testing.T) {
+	c := strictCodec(YamlCanonical)
+	if _, err := c.EncodeToString(map[[2]int]int{{1, 2}: 1}); err == nil {
+		t.Error("expected error for composite map key")
+	}
+	if _, err := c.EncodeToString("\xff"); err == nil {
+		t.Error("expected error for invalid UTF-8")
+	}
+	if _, err := c.EncodeToString(make(chan int)); err == nil {
+		t.Error("expected error for channel")
+	}
+	type cyc struct{ Next *cyc }
+	x := &cyc{}
+	x.Next = x
+	if _, err := c.EncodeToString(x); err == nil {
+		t.Error("expected error for cyclic value")
+	}
+}
