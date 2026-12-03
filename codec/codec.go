@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 	"sync"
 
@@ -175,6 +176,11 @@ func YamlCodec() Codec {
 //   - err: An error if the content type is unsupported.
 func Get(contentType string, options map[string]interface{}) (c Codec, err error) {
 
+	if options == nil {
+		// The reader/writers share this map with the codec, so options set later
+		// through SetOption reach them too.
+		options = make(map[string]interface{})
+	}
 	bc := &BaseCodec{
 		options: options,
 	}
@@ -260,10 +266,8 @@ func (bc *BaseCodec) Read(r io.Reader, v interface{}) (err error) {
 
 	err = bc.readerWriter.Read(r, v)
 	// Check if validation is  required after read
-	if err == nil && bc.options != nil {
-		if v, ok := bc.options[ValidateOnRead]; ok && v.(bool) {
-			err = structValidator.Validate(v)
-		}
+	if err == nil && boolOption(bc.options, ValidateOnRead) {
+		err = validateValue(v)
 	}
 	return
 }
@@ -271,15 +275,37 @@ func (bc *BaseCodec) Read(r io.Reader, v interface{}) (err error) {
 func (bc *BaseCodec) Write(v interface{}, w io.Writer) (err error) {
 
 	// Check if validation is  required before write
-	if bc.options != nil {
-		if opt, ok := bc.options[ValidateBefWrite]; ok && opt.(bool) {
-			err = structValidator.Validate(v)
-		}
+	if boolOption(bc.options, ValidateBefWrite) {
+		err = validateValue(v)
 	}
 	if err == nil {
 		err = bc.readerWriter.Write(v, w)
 	}
 	return
+}
+
+// boolOption returns the bool value of option key. A missing option, or one
+// whose value is not a bool, is false.
+func boolOption(options map[string]interface{}, key string) bool {
+	b, _ := options[key].(bool)
+	return b
+}
+
+// validateValue runs the struct validator on v, following pointers and
+// interfaces to the struct. Values that cannot carry constraints (nil, maps,
+// slices, scalars) are not validated.
+func validateValue(v interface{}) error {
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return nil
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() != reflect.Struct {
+		return nil
+	}
+	return structValidator.Validate(rv.Interface())
 }
 
 func Register(contentType string, readerWriter ReaderWriter) {

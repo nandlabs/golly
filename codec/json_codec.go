@@ -32,18 +32,8 @@ type jsonRW struct {
 //   - error: An error if the encoding or writing fails, otherwise nil.
 func (j *jsonRW) Write(v interface{}, w io.Writer) error {
 	// only utf-8 charset is supported
-	var escapeHtml = false
-	var prettyPrint = false
-	if j.options != nil {
-		if opt, ok := j.options[JsonEscapeHTML]; ok {
-			escapeHtml = opt.(bool)
-		}
-
-		if opt, ok := j.options[PrettyPrint]; ok {
-			prettyPrint = opt.(bool)
-		}
-
-	}
+	escapeHtml := boolOption(j.options, JsonEscapeHTML)
+	prettyPrint := boolOption(j.options, PrettyPrint)
 	encoder := json.NewEncoder(w)
 	if prettyPrint {
 		encoder.SetIndent(jsonPrettyPrintPrefix, jsonPrettyPrintIndent)

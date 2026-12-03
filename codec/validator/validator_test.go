@@ -80,7 +80,7 @@ func TestNumericValidations(t *testing.T) {
 			input: struct {
 				MinC4 int `json:"minC4" constraints:"exclusiveMin=10"`
 				MaxC4 int `json:"maxC4" constraints:"exclusiveMax=50"`
-			}{MinC4: 10, MaxC4: 50},
+			}{MinC4: 11, MaxC4: 49}, // exclusive bounds: 10 and 50 themselves fail
 		},
 		{
 			Name: "Test-pass-3",
@@ -136,7 +136,7 @@ func TestNumericValidations(t *testing.T) {
 			input: struct {
 				MinC6 int `json:"minC6" constraints:"exclusiveMin=10"`
 				MaxC6 int `json:"maxC6" constraints:"exclusiveMax=50"`
-			}{MinC6: 10, MaxC6: 51},
+			}{MinC6: 11, MaxC6: 50}, // 50 is not strictly less than 50
 			want: "exclusive max validation failed for field MaxC6",
 		},
 		{
@@ -484,10 +484,12 @@ func TestEnumValidation(t *testing.T) {
 func TestCacheSuccess(t *testing.T) {
 	withCache := validator.NewStructValidatorWithCache()
 
-	// same structs with different fields will give the cached results on cached enabled
+	// The cache holds parsed field metadata per type, never values: each value
+	// of a cached type is still validated on its own.
 	testsWithCache := []struct {
-		Name  string
-		input interface{}
+		Name    string
+		input   interface{}
+		wantErr string
 	}{
 		{
 			Name: "Test-pass-1",
@@ -498,19 +500,32 @@ func TestCacheSuccess(t *testing.T) {
 			}{Name: "Testings", Age: 20, Mobile: 123456789},
 		},
 		{
-			Name: "Test-pass-2",
+			Name: "Test-fail-2-same-type",
 			input: struct {
 				Name   string `json:"name" constraints:"min-length=5"`
 				Age    int    `json:"age" constraints:"min=10"`
 				Mobile int    `json:"mobile" constraints:""`
 			}{Name: "Testings", Age: 5, Mobile: 123456789},
+			wantErr: "min value validation failed for field Age",
+		},
+		{
+			Name: "Test-pass-3-same-type",
+			input: struct {
+				Name   string `json:"name" constraints:"min-length=5"`
+				Age    int    `json:"age" constraints:"min=10"`
+				Mobile int    `json:"mobile" constraints:""`
+			}{Name: "Testings", Age: 30, Mobile: 1},
 		},
 	}
 	for _, tt := range testsWithCache {
 		t.Run(tt.Name, func(t *testing.T) {
 			err := withCache.Validate(tt.input)
+			got := ""
 			if err != nil {
-				t.Errorf("Error in validation: %s", err)
+				got = err.Error()
+			}
+			if got != tt.wantErr {
+				t.Errorf("got %q, want %q", got, tt.wantErr)
 			}
 		})
 	}

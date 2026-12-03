@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"regexp"
 	"strconv"
+	"unicode/utf8"
 )
 
 /**
@@ -70,34 +71,48 @@ func notnull(field field, param string) error {
 	return nil
 }
 
+// minLength and maxLength are inclusive and count characters (Unicode code
+// points), as JSON Schema "minLength"/"maxLength" and XML Schema
+// "minLength"/"maxLength" do.
 func minLength(field field, param string) error {
-	switch field.typ.Kind() {
-	case reflect.String:
-		lc, _ := strconv.Atoi(param)
-		lv := len(fmt.Sprint(field.value))
-		valid := lv > lc
-		if !valid {
-			return fmt.Errorf(ErrMinLength, field.name)
-		}
-	default:
-		return fmt.Errorf(ErrInvalidValidationForField, field.name)
+	n, skip, err := stringLength(field, param, "min-length")
+	if err != nil || skip {
+		return err
+	}
+	if n.length < n.limit {
+		return fmt.Errorf(ErrMinLength, field.name)
 	}
 	return nil
 }
 
 func maxLength(field field, param string) error {
-	switch field.typ.Kind() {
-	case reflect.String:
-		lc, _ := strconv.Atoi(param)
-		lv := len(fmt.Sprint(field.value))
-		valid := lv < lc
-		if !valid {
-			return fmt.Errorf(ErrMaxLength, field.name)
-		}
-	default:
-		return fmt.Errorf(ErrInvalidValidationForField, field.name)
+	n, skip, err := stringLength(field, param, "max-length")
+	if err != nil || skip {
+		return err
+	}
+	if n.length > n.limit {
+		return fmt.Errorf(ErrMaxLength, field.name)
 	}
 	return nil
+}
+
+type lengthCheck struct{ length, limit int }
+
+// stringLength returns the character count of a string field and the limit
+// in param. skip is true when the field is a nil pointer.
+func stringLength(f field, param, rule string) (lengthCheck, bool, error) {
+	v, ok := fieldValue(f)
+	if !ok {
+		return lengthCheck{}, true, nil
+	}
+	if v.Kind() != reflect.String {
+		return lengthCheck{}, false, fmt.Errorf(ErrInvalidValidationForField, f.name)
+	}
+	limit, err := strconv.Atoi(param)
+	if err != nil || limit < 0 {
+		return lengthCheck{}, false, fmt.Errorf(ErrBadConstraint, rule, param, f.name)
+	}
+	return lengthCheck{length: utf8.RuneCountInString(v.String()), limit: limit}, false, nil
 }
 
 func pattern(field field, param string) error {
