@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	yaml "github.com/goccy/go-yaml"
+	"oss.nandlabs.io/golly/codec/yaml"
 )
 
 // Source produces a nested map of config values. Multiple sources can be

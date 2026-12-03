@@ -1,4 +1,4 @@
-package codec
+package yaml
 
 import (
 	"fmt"
@@ -7,21 +7,21 @@ import (
 	"sync"
 )
 
-// yamlField describes one YAML key of a struct, after inline fields have been
-// flattened. The naming rules mirror github.com/goccy/go-yaml so that the
-// strict decoder and the canonical encoder agree with the underlying decoder:
-// the `yaml` tag wins, then the `json` tag, then the lower-cased field name.
-type yamlField struct {
+// structField describes one YAML key of a struct, after inline fields have been
+// flattened. The `yaml` tag names the key, then the `json` tag, then the
+// lower-cased field name.
+type structField struct {
 	name      string
 	index     []int
 	typ       reflect.Type
 	omitEmpty bool
 	omitZero  bool
+	flow      bool // written as [...] or {...} in the default style
 }
 
-// yamlInlineMap is an `,inline` map field: it receives every key that is not
+// inlineMap is an `,inline` map field: it receives every key that is not
 // declared by the struct itself.
-type yamlInlineMap struct {
+type inlineMap struct {
 	index []int
 	typ   reflect.Type
 	// pos is the number of declared fields emitted before this inline map, so
@@ -29,34 +29,37 @@ type yamlInlineMap struct {
 	pos int
 }
 
-type yamlStructInfo struct {
-	fields     []yamlField
+type structInfo struct {
+	fields     []structField
 	byName     map[string]int
-	inlineMaps []yamlInlineMap
+	inlineMaps []inlineMap
+	// inlinePtrs are the inline fields of pointer type, outer ones first. They
+	// are allocated when the struct is decoded.
+	inlinePtrs [][]int
 }
 
-var yamlStructCache sync.Map // reflect.Type -> *yamlStructInfo
+var structCache sync.Map // reflect.Type -> *structInfo
 
-func yamlTag(f reflect.StructField) string {
+func fieldTag(f reflect.StructField) string {
 	if tag := f.Tag.Get("yaml"); tag != "" {
 		return tag
 	}
 	return f.Tag.Get("json")
 }
 
-func yamlStructFields(t reflect.Type) (*yamlStructInfo, error) {
-	if cached, ok := yamlStructCache.Load(t); ok {
-		return cached.(*yamlStructInfo), nil
+func structFields(t reflect.Type) (*structInfo, error) {
+	if cached, ok := structCache.Load(t); ok {
+		return cached.(*structInfo), nil
 	}
-	info := &yamlStructInfo{byName: map[string]int{}}
-	if err := collectYamlFields(t, nil, info, map[reflect.Type]bool{}); err != nil {
+	info := &structInfo{byName: map[string]int{}}
+	if err := collectFields(t, nil, info, map[reflect.Type]bool{}); err != nil {
 		return nil, err
 	}
-	yamlStructCache.Store(t, info)
+	structCache.Store(t, info)
 	return info, nil
 }
 
-func collectYamlFields(t reflect.Type, prefix []int, info *yamlStructInfo, visiting map[reflect.Type]bool) error {
+func collectFields(t reflect.Type, prefix []int, info *structInfo, visiting map[reflect.Type]bool) error {
 	if visiting[t] {
 		return fmt.Errorf("yaml: recursive inline struct %s", t)
 	}
@@ -67,15 +70,15 @@ func collectYamlFields(t reflect.Type, prefix []int, info *yamlStructInfo, visit
 	// empty name is an inline struct, expanded in the second pass once every
 	// name declared at this level is known (declared fields win over inlined).
 	declared := map[string]bool{}
-	var entries []yamlField
+	var entries []structField
 	var inlineMapAt []int // entry position of each inline map, in order
-	var inlineMaps []yamlInlineMap
+	var inlineMaps []inlineMap
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
 		if f.PkgPath != "" && !f.Anonymous {
 			continue
 		}
-		tag := yamlTag(f)
+		tag := fieldTag(f)
 		if tag == "-" {
 			continue
 		}
@@ -84,7 +87,7 @@ func collectYamlFields(t reflect.Type, prefix []int, info *yamlStructInfo, visit
 		if opts[0] != "" {
 			name = opts[0]
 		}
-		yf := yamlField{name: name, index: appendIndex(prefix, i), typ: f.Type}
+		yf := structField{name: name, index: appendIndex(prefix, i), typ: f.Type}
 		inline := false
 		for _, o := range opts[1:] {
 			switch o {
@@ -92,6 +95,8 @@ func collectYamlFields(t reflect.Type, prefix []int, info *yamlStructInfo, visit
 				yf.omitEmpty = true
 			case "omitzero":
 				yf.omitZero = true
+			case "flow":
+				yf.flow = true
 			case "inline":
 				inline = true
 			}
@@ -107,7 +112,7 @@ func collectYamlFields(t reflect.Type, prefix []int, info *yamlStructInfo, visit
 				entries = append(entries, yf)
 			case reflect.Map:
 				inlineMapAt = append(inlineMapAt, len(entries))
-				inlineMaps = append(inlineMaps, yamlInlineMap{index: yf.index, typ: ft})
+				inlineMaps = append(inlineMaps, inlineMap{index: yf.index, typ: ft})
 			default:
 				return fmt.Errorf("yaml: inline field %s.%s must be a struct or a map", t, f.Name)
 			}
@@ -120,7 +125,7 @@ func collectYamlFields(t reflect.Type, prefix []int, info *yamlStructInfo, visit
 		entries = append(entries, yf)
 	}
 
-	add := func(f yamlField) {
+	add := func(f structField) {
 		if _, dup := info.byName[f.name]; dup {
 			return
 		}
@@ -145,11 +150,13 @@ func collectYamlFields(t reflect.Type, prefix []int, info *yamlStructInfo, visit
 		ft := e.typ
 		if ft.Kind() == reflect.Pointer {
 			ft = ft.Elem()
+			info.inlinePtrs = append(info.inlinePtrs, e.index)
 		}
-		sub := &yamlStructInfo{byName: map[string]int{}}
-		if err := collectYamlFields(ft, e.index, sub, visiting); err != nil {
+		sub := &structInfo{byName: map[string]int{}}
+		if err := collectFields(ft, e.index, sub, visiting); err != nil {
 			return err
 		}
+		info.inlinePtrs = append(info.inlinePtrs, sub.inlinePtrs...)
 		subMap := 0
 		for i, sf := range sub.fields {
 			for subMap < len(sub.inlineMaps) && sub.inlineMaps[subMap].pos <= i {
