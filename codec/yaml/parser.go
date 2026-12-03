@@ -26,7 +26,7 @@ type parser struct {
 
 type document struct {
 	root          *node
-	off           int
+	off, end      int // where it starts and ends
 	explicitStart bool
 	explicitEnd   bool
 }
@@ -224,6 +224,7 @@ func (p *parser) next() (doc *document, err error) {
 		doc.explicitEnd = p.text[p.lineStart] == '.'
 		p.toLineStart()
 	}
+	doc.end = p.pos
 	return doc, nil
 }
 
@@ -286,7 +287,7 @@ func validHandle(s string) bool {
 		return true
 	}
 	return len(s) > 2 && s[0] == '!' && s[len(s)-1] == '!' && strings.IndexFunc(s[1:len(s)-1], func(r rune) bool {
-		return !(r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z')
+		return r != '-' && (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z')
 	}) < 0
 }
 
@@ -327,7 +328,7 @@ func (p *parser) parseProps(flow bool) props {
 		default:
 			return pr
 		}
-		if !p.blankOrEnd(p.pos) && !(flow && p.flowIndicatorAt(p.pos)) {
+		if !p.blankOrEnd(p.pos) && (!flow || !p.flowIndicatorAt(p.pos)) {
 			p.fail(p.pos, "expected a space after the anchor or tag")
 		}
 		p.skipBlanks()
@@ -352,7 +353,10 @@ func (p *parser) parseTag() string {
 		if end <= 2 || p.text[p.pos+end] != '>' {
 			p.fail(off, "invalid verbatim tag")
 		}
-		tag := p.text[p.pos+2 : p.pos+end]
+		tag, ok := unescapeURI(p.text[p.pos+2 : p.pos+end])
+		if !ok {
+			p.fail(off, "invalid escape in tag %s", p.text[p.pos:p.pos+end+1])
+		}
 		p.pos += end + 1
 		return tag
 	}

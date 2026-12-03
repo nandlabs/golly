@@ -47,6 +47,7 @@ func TestSyntaxErrors(t *testing.T) {
 		{"bad tag", "a: !!x!y 1\n", "line 1, column 4: invalid tag !!x!y"},
 		{"bad tag escape", "a: !x%g1 1\n", "line 1, column 4: invalid escape in tag !x%g1"},
 		{"bad verbatim tag", "a: !<x 1\n", "line 1, column 4: invalid verbatim tag"},
+		{"bad escape in a verbatim tag", "a: !<x%> 1\n", "line 1, column 4: invalid escape in tag !<x%>"},
 		{"bad block header", "a: |x\n  b\n", "line 1, column 5: invalid block scalar header"},
 		{"text after block header", "a: | b\n  c\n", "line 1, column 6: unexpected content after the block scalar header"},
 		{"version", "%YAML 2.0\n---\na: 1\n", "line 1, column 1: unsupported YAML version 2.0"},

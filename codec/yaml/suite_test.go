@@ -2,7 +2,9 @@ package yaml
 
 import (
 	"encoding/json"
+	"io"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -40,6 +42,8 @@ var suiteExceptions = map[string]string{
 	"Y79Y/003": "lines inside [] need no indentation, so a tab there is harmless",
 	"QB6E":     "continuation lines of a quoted scalar need no indentation",
 	"DK95/01":  "continuation lines of a quoted scalar need no indentation, so a tab there is harmless",
+	"G5U8":     "a lone - inside [] is the string \"-\", as in [cat, -]",
+	"YJV2":     "a lone - inside [] is the string \"-\", as in [cat, -]",
 	"L24T/01":  "a block scalar cut off by the end of the file without a line break does not gain one",
 }
 
@@ -130,5 +134,44 @@ func writeEvents(b *strings.Builder, n *node) {
 			writeEvents(b, item)
 		}
 		b.WriteString("-" + name + "\n")
+	}
+}
+
+// TestSuiteJSON decodes the documents that the suite also gives as JSON.
+func TestSuiteJSON(t *testing.T) {
+	exceptions := map[string]string{
+		"565N": "!!binary is decoded, the suite's JSON has its text with line breaks",
+	}
+	for _, tc := range loadSuite(t) {
+		if tc.JSON == nil || tc.Error || suiteExceptions[tc.ID] != "" {
+			continue
+		}
+		t.Run(tc.ID, func(t *testing.T) {
+			var want []any
+			for dec := json.NewDecoder(strings.NewReader(*tc.JSON)); ; {
+				var v any
+				if err := dec.Decode(&v); err == io.EOF {
+					break
+				} else if err != nil {
+					t.Skipf("the suite's JSON is not usable: %v", err)
+				}
+				want = append(want, v)
+			}
+			var got []any
+			err := DecodeAll([]byte(tc.YAML), &got, DecodeOptions{})
+			b, jsonErr := json.Marshal(got)
+			var plain []any
+			_ = json.Unmarshal(b, &plain)
+			same := err == nil && jsonErr == nil && len(plain) == len(want) && (len(want) == 0 || reflect.DeepEqual(plain, want))
+			if reason, skip := exceptions[tc.ID]; skip {
+				if same {
+					t.Errorf("passes now; remove the exception %q", reason)
+				}
+				return
+			}
+			if !same {
+				t.Errorf("%s\n%s\n got %s (%v)\nwant %v", tc.Name, tc.YAML, b, err, want)
+			}
+		})
 	}
 }

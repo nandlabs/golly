@@ -55,6 +55,9 @@ func (p *parser) checkPlainStart(flow bool) {
 	c := p.text[p.pos]
 	switch c {
 	case '-', '?', ':':
+		if c == '-' && flow && p.flowIndicatorAt(p.pos+1) {
+			return // [cat, -] is not valid YAML, but clear
+		}
 		if p.blankOrEnd(p.pos+1) || flow && isFlowIndicator(p.text[p.pos+1]) {
 			p.fail(p.pos, "unexpected %q", string(c))
 		}
