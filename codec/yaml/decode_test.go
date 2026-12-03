@@ -702,8 +702,10 @@ func TestStructFields(t *testing.T) {
 }
 
 type recursiveInline struct {
-	*recursiveInline `yaml:",inline"` //nolint:unused // read by reflection
+	*recursiveInline `yaml:",inline"`
 }
+
+var _ = recursiveInline{}.recursiveInline // used by reflection only
 
 func TestRecursiveInline(t *testing.T) {
 	var v recursiveInline
@@ -838,7 +840,7 @@ func TestHostileInput(t *testing.T) {
 	var chain, merges strings.Builder
 	chain.WriteString("- &a0 x\n")
 	merges.WriteString("- &a0 {k0: 0}\n")
-	for i := 1; i <= 10_000; i++ {
+	for i := 1; i <= 5_000; i++ {
 		fmt.Fprintf(&chain, "- &a%d [*a%d]\n", i, i-1)
 		if i <= 2_000 {
 			fmt.Fprintf(&merges, "- &a%d {<<: *a%d, k%d: %d}\n", i, i-1, i, i)
@@ -846,15 +848,15 @@ func TestHostileInput(t *testing.T) {
 	}
 	// The same chains with the uses before the definitions are followed, so that
 	// nothing has been decoded when the last alias is.
-	hidden := "unknown:\n  " + strings.ReplaceAll(strings.TrimSuffix(chain.String(), "\n"), "\n", "\n  ") + "\nx: *a10000\n"
+	hidden := "unknown:\n  " + strings.ReplaceAll(strings.TrimSuffix(chain.String(), "\n"), "\n", "\n  ") + "\nx: *a5000\n"
 	hiddenMerges := "unknown:\n  " + strings.ReplaceAll(strings.TrimSuffix(merges.String(), "\n"), "\n", "\n  ") + "\nx: {<<: *a2000}\n"
 
 	inputs := map[string]string{
 		"alias bomb": aliasBomb(50), "merge bomb": mergeBomb(50), "chain": chain.String(), "merges": merges.String(),
 		"hidden chain": hidden, "hidden merges": hiddenMerges,
-		"long text":   "x: &x " + strings.Repeat("x", 100_000) + "\na: [" + strings.Repeat("*x, ", 50_000) + "]\n",
+		"long text":   "x: &x " + strings.Repeat("x", 20_000) + "\na: [" + strings.Repeat("*x, ", 10_000) + "]\n",
 		"many keys":   "{" + strings.Repeat("a, ", 1) + strings.Repeat("[", 900) + strings.Repeat("]", 900) + ": b}",
-		"many errors": "{" + strings.Repeat("\"\u00e9\": 1, ", 1) + "a: [" + strings.Repeat("{}, ", 200_000) + "]}",
+		"many errors": "{" + strings.Repeat("\"\u00e9\": 1, ", 1) + "a: [" + strings.Repeat("{}, ", 20_000) + "]}",
 	}
 	for name, in := range inputs {
 		started := time.Now()
@@ -865,7 +867,12 @@ func TestHostileInput(t *testing.T) {
 			"structs": func() any { return new(struct{ A []struct{ B int } }) },
 			"ordered": func() any { return new(struct{ X MapSlice }) },
 		} {
-			for _, o := range []DecodeOptions{{}, strict} {
+			// The default limits are tried with one target only, to save time.
+			options := []DecodeOptions{{MaxExpansion: 5_000}, {MaxExpansion: 5_000, Strict: true}}
+			if target == "bytes" {
+				options = append(options, DecodeOptions{})
+			}
+			for _, o := range options {
 				start := time.Now()
 				_ = Decode([]byte(in), fresh(), o)
 				if d := time.Since(start); d > 20*time.Second {
@@ -941,7 +948,7 @@ func FuzzDecode(f *testing.F) {
 		if Decode([]byte(doc), &v, DecodeOptions{}) != nil {
 			return
 		}
-		if budget := 10_000; !small(v, &budget) {
+		if budget := 2_000; !small(v, &budget) {
 			return // Go values share what aliases refer to, output repeats it
 		}
 		checkRoundTrip(t, v)

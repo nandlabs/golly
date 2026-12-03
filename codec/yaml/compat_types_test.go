@@ -46,8 +46,8 @@ type compatDoc struct {
 	Dur    time.Duration     `yaml:"dur"`
 	JSON   string            `json:"viaJson"`
 	NoTag  string
-	Skip   string      `yaml:"-"`
-	hidden string      //nolint:unused // must be ignored
+	Skip   string `yaml:"-"`
+	hidden string
 	Addr   netip.Addr  `yaml:"addr"`
 	Order  MapSlice    `yaml:"order"`
 	Item   MapItem     `yaml:"item"`
@@ -356,11 +356,14 @@ type compatEnc struct {
 	Skip    string         `yaml:"-"`
 	JSON    string         `json:"viaJson,omitempty"`
 	NoTag   bool
-	hidden  int               //nolint:unused // must be ignored
+	hidden  int
 	Nested  []compatInner     `yaml:"nested,omitempty"`
 	Any     any               `yaml:"any,omitempty"`
 	Labels  map[string]string `yaml:"labels,omitempty"`
 }
+
+// Unexported fields must be ignored.
+var _, _ = compatDoc{}.hidden, compatEnc{}.hidden
 
 type compatMarshalBytes struct{ Text string }
 

@@ -143,14 +143,12 @@ func resolve(n *node, strict bool) (any, error) {
 		if f, ok := v.(float64); ok && f == math.Trunc(f) {
 			v = exactInt(f)
 		}
-		switch i := v.(type) {
-		case uint64:
-			if i <= math.MaxInt {
-				return int(i), nil
+		switch v.(type) {
+		case uint64, int64:
+			if i, err := strconv.Atoi(textOf(v)); err == nil {
+				return i, nil
 			}
-			return i, nil
-		case int64:
-			return int(i), nil
+			return v, nil // too large for an int
 		}
 	case tagFloat:
 		switch f := resolvePlain(n.value).(type) {
@@ -205,11 +203,15 @@ func resolve(n *node, strict bool) (any, error) {
 // exactInt returns the integral float f as a uint64 or int64, or f itself when
 // it does not fit.
 func exactInt(f float64) any {
-	switch {
-	case f >= 0 && f < 1<<64:
-		return uint64(f)
-	case f < 0 && f >= -1<<63:
-		return int64(f)
+	if f == 0 {
+		return uint64(0) // also for -0
+	}
+	digits := strconv.FormatFloat(f, 'f', 0, 64)
+	if u, err := strconv.ParseUint(digits, 10, 64); err == nil {
+		return u
+	}
+	if i, err := strconv.ParseInt(digits, 10, 64); err == nil {
+		return i
 	}
 	return f
 }
