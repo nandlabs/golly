@@ -6,7 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/goccy/go-yaml"
+	"oss.nandlabs.io/golly/codec/yaml"
 )
 
 type fuzzDoc struct {

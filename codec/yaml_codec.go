@@ -1,18 +1,21 @@
 package codec
 
 import (
-	"bytes"
 	"io"
-	"reflect"
 
-	"github.com/goccy/go-yaml"
-	"github.com/goccy/go-yaml/ast"
-	"github.com/goccy/go-yaml/parser"
+	"oss.nandlabs.io/golly/codec/yaml"
 	"oss.nandlabs.io/golly/ioutils"
 )
 
-// YAML codec options, set with Codec.SetOption or passed to Get. All are bool
-// and default to false.
+// YamlError is returned by the YAML codec. It locates the problem in the source
+// document. When a read fails on more than one key, as it can with YamlStrict,
+// the returned error joins one YamlError per problem (use errors.As to get the
+// first).
+type YamlError = yaml.Error
+
+// YAML codec options, set with Codec.SetOption or passed to Get. They are bool
+// and default to false, unless noted otherwise. A value of another type is
+// ignored.
 const (
 	// YamlStrict makes Read strict:
 	//   - keys that the target struct does not declare are rejected, with the
@@ -35,11 +38,27 @@ const (
 	// YamlCanonical makes Write produce canonical YAML: struct fields in
 	// declaration order, sorted map keys, yaml.MapSlice in slice order,
 	// multi-line strings as literal block scalars, two-space block style and
-	// fixed quoting rules that do not depend on the YAML library version (see
-	// yaml_canonical.go for the exact rules). Its output
-	// decodes back to the same value with YamlStrict, and re-encoding a decoded
-	// canonical document gives the same bytes.
+	// fixed quoting rules (see codec/yaml/encode.go for the exact rules). Its
+	// output decodes back to the same value with YamlStrict, and re-encoding a
+	// decoded canonical document gives the same bytes. It cannot be combined
+	// with the output options below.
 	YamlCanonical = "YamlCanonical"
+	// YamlMaxDepth (int) limits how deep the document may be nested. The default
+	// is 1,000.
+	YamlMaxDepth = "YamlMaxDepth"
+	// YamlMaxExpansion (int) limits how many values merge keys and aliases may
+	// add where they have to be written out. The default grows with the input.
+	YamlMaxExpansion = "YamlMaxExpansion"
+	// YamlIndent (int, from 2 to 9) is the number of spaces by which Write
+	// indents mappings. The default is 2.
+	YamlIndent = "YamlIndent"
+	// YamlIndentSequences makes Write indent sequences below their key.
+	YamlIndentSequences = "YamlIndentSequences"
+	// YamlDocumentStart makes Write begin with "---".
+	YamlDocumentStart = "YamlDocumentStart"
+	// YamlQuoteSingle makes Write use single quotes for strings that need
+	// quotes, except those that need escape sequences.
+	YamlQuoteSingle = "YamlQuoteSingle"
 )
 
 var yamlmimeTypes = []string{ioutils.MimeTextYAML}
@@ -50,6 +69,11 @@ type yamlRW struct {
 
 func (y *yamlRW) boolOption(key string) bool {
 	return boolOption(y.options, key)
+}
+
+func (y *yamlRW) intOption(key string) int {
+	n, _ := y.options[key].(int)
+	return n
 }
 
 // Write encodes the given value v into YAML format and writes it to the provided io.Writer w.
@@ -65,21 +89,21 @@ func (y *yamlRW) boolOption(key string) bool {
 //
 //	error - An error if the encoding process fails, otherwise nil.
 func (y *yamlRW) Write(v interface{}, w io.Writer) error {
-	if y.boolOption(YamlCanonical) {
-		b, err := encodeCanonicalYAML(v)
-		if err != nil {
-			return err
-		}
-		_, err = w.Write(b)
-		return err
+	o := yaml.EncodeOptions{
+		Canonical:       y.boolOption(YamlCanonical),
+		Indent:          y.intOption(YamlIndent),
+		IndentSequences: y.boolOption(YamlIndentSequences),
+		DocumentStart:   y.boolOption(YamlDocumentStart),
 	}
-	encoder := yaml.NewEncoder(w)
-	return encoder.Encode(v)
+	if y.boolOption(YamlQuoteSingle) {
+		o.Quote = yaml.QuoteSingle
+	}
+	return yaml.NewEncoder(w, o).Encode(v)
 }
 
 // Read reads YAML-encoded data from the provided io.Reader and decodes it into the provided interface{}.
 // The YamlStrict and YamlStrictSyntax options enable strict decoding.
-// It returns an error if the decoding process fails.
+// It returns an error if the decoding process fails, and io.EOF if there is no document.
 //
 // Parameters:
 //   - r: An io.Reader from which the YAML data will be read.
@@ -88,57 +112,16 @@ func (y *yamlRW) Write(v interface{}, w io.Writer) error {
 // Returns:
 //   - error: An error if the decoding process fails, otherwise nil.
 func (y *yamlRW) Read(r io.Reader, v interface{}) error {
-	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Pointer {
-		return y.readIntoPointer(r, rv.Elem())
-	}
-	return y.read(r, v)
-}
-
-// readIntoPointer decodes into p, a pointer the caller passed by address
-// (Read(r, &p)). goccy/go-yaml does not handle that shape: it leaves a nil p
-// untouched without an error, and mis-decodes nested pointer fields when p is
-// set. So p is handled here, as encoding/json does: a null document sets it to
-// nil; otherwise each pointer level gets a new value and the document is
-// decoded into the innermost one. On error p keeps its previous value.
-func (y *yamlRW) readIntoPointer(r io.Reader, p reflect.Value) error {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return err
 	}
-	if isNullYAMLDocument(data) {
-		p.Set(reflect.Zero(p.Type()))
-		return nil
-	}
-	fresh := reflect.New(p.Type().Elem())
-	inner := fresh
-	for inner.Elem().Kind() == reflect.Pointer {
-		inner.Elem().Set(reflect.New(inner.Elem().Type().Elem()))
-		inner = inner.Elem()
-	}
-	if err := y.read(bytes.NewReader(data), inner.Interface()); err != nil {
-		return err
-	}
-	p.Set(fresh)
-	return nil
-}
-
-// isNullYAMLDocument reports whether the first document of data is a null.
-func isNullYAMLDocument(data []byte) bool {
-	file, err := parser.ParseBytes(data, 0)
-	if err != nil || len(file.Docs) == 0 {
-		return false
-	}
-	_, null := file.Docs[0].Body.(*ast.NullNode)
-	return null
-}
-
-func (y *yamlRW) read(r io.Reader, v interface{}) error {
-	strict, syntax := y.boolOption(YamlStrict), y.boolOption(YamlStrictSyntax)
-	if strict || syntax {
-		return yamlStrictRead(r, v, strict, syntax)
-	}
-	decoder := yaml.NewDecoder(r)
-	return decoder.Decode(v)
+	return yaml.Decode(data, v, yaml.DecodeOptions{
+		Strict:       y.boolOption(YamlStrict),
+		StrictSyntax: y.boolOption(YamlStrictSyntax),
+		MaxDepth:     y.intOption(YamlMaxDepth),
+		MaxExpansion: y.intOption(YamlMaxExpansion),
+	})
 }
 
 // MimeTypes returns a slice of strings representing the MIME types

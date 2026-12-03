@@ -10,7 +10,7 @@ import (
 	"testing/iotest"
 	"time"
 
-	"github.com/goccy/go-yaml"
+	"oss.nandlabs.io/golly/codec/yaml"
 )
 
 // ---- canonical encoder: marshalers ----
@@ -221,7 +221,6 @@ type ycInlineBase struct {
 	Name string `yaml:"name"`
 }
 
-// Exported: goccy/go-yaml cannot decode into unexported embedded structs.
 type YcDeepBase struct {
 	Deep  string            `yaml:"deep"`
 	Extra map[string]string `yaml:",inline"`
@@ -371,8 +370,12 @@ func TestYamlStrictEdgeCases(t *testing.T) {
 	})
 
 	t.Run("tags on collections are walked", func(t *testing.T) {
-		// goccy/go-yaml cannot decode a !!map-tagged mapping into a Go map at
-		// all (default codec included), so only sequences are checked here.
+		var m struct {
+			M map[string]string `yaml:"m"`
+		}
+		if err := c.DecodeString("m: !!map {a: 1.0}\n", &m); err != nil || m.M["a"] != "1.0" {
+			t.Errorf("got %+v, %v", m, err)
+		}
 		var v struct {
 			L []string `yaml:"l"`
 		}
@@ -406,15 +409,15 @@ func TestYamlStrictEdgeCases(t *testing.T) {
 		if v.A != "007" || v.B != "1.0" || v.C != "true" || v.D != "null" || v.E != "010" || v.F != "q" {
 			t.Errorf("got %+v", v)
 		}
-		// Without YamlStrict, goccy's behavior is unchanged.
+		// Without YamlStrict the number is resolved first.
 		var d struct {
 			A string `yaml:"a"`
 		}
 		if err := YamlCodec().DecodeString("a: !!str 007\n", &d); err != nil || d.A != "7" {
 			t.Errorf("default codec changed: %+v %v", d, err)
 		}
-		// Into a number, `!!str 7` behaves like the quoted "7", which goccy
-		// accepts for integer targets.
+		// Into a number, `!!str 7` behaves like the quoted "7", which is
+		// accepted for integer targets.
 		var n struct {
 			N int `yaml:"n"`
 		}
@@ -492,18 +495,17 @@ func TestYamlStrictEdgeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("errors unwrap to goccy types", func(t *testing.T) {
+	t.Run("errors unwrap to the cause", func(t *testing.T) {
 		var v struct {
-			N int `yaml:"n"`
+			N failingYAML `yaml:"n"`
 		}
 		err := c.DecodeString("n: [1]\n", &v)
-		var te *yaml.TypeError
 		var ye *YamlError
-		if !errors.As(err, &ye) || !errors.As(err, &te) {
-			t.Errorf("got %T %v", err, err)
+		if !errors.As(err, &ye) || !errors.Is(err, errFailingYAML) {
+			t.Fatalf("got %T %v", err, err)
 		}
-		if errors.Unwrap(ye) == nil {
-			t.Error("YamlError.Unwrap returned nil")
+		if errors.Unwrap(ye) != errFailingYAML || ye.Path != "$.n" || ye.Line != 1 || ye.Column != 4 {
+			t.Errorf("got %#v", ye)
 		}
 	})
 
@@ -521,6 +523,12 @@ func TestYamlStrictEdgeCases(t *testing.T) {
 		}
 	})
 }
+
+var errFailingYAML = errors.New("unmarshal failed")
+
+type failingYAML struct{}
+
+func (*failingYAML) UnmarshalYAML([]byte) error { return errFailingYAML }
 
 func TestYamlStrictMapSliceEdges(t *testing.T) {
 	c := strictCodec(YamlStrict)
@@ -540,7 +548,7 @@ func TestYamlStrictMapSliceEdges(t *testing.T) {
 	if !reflect.DeepEqual(v.O, want) {
 		t.Errorf("got  %#v\nwant %#v", v.O, want)
 	}
-	// goccy does not call custom unmarshalers for null: a null MapItem is the
+	// Custom unmarshalers are not called for null: a null MapItem is the
 	// zero value, as a null MapSlice is nil.
 	var item struct {
 		I yaml.MapItem `yaml:"i"`
@@ -550,9 +558,7 @@ func TestYamlStrictMapSliceEdges(t *testing.T) {
 	}
 }
 
-// Escaped strings inside a yaml.MapSlice keep their value: goccy's node
-// printer corrupts \u and \x escapes, so ordered values are built from the
-// parsed document instead.
+// Escaped strings inside a yaml.MapSlice keep their value.
 func TestYamlStrictMapSliceEscapes(t *testing.T) {
 	c := strictCodec(YamlStrict)
 	var v struct {
@@ -594,13 +600,11 @@ func TestYamlStrictMapSliceMergeAndErrors(t *testing.T) {
 		name, in, msg string
 		line          int
 	}{
-		// goccy's parser itself rejects complex keys in these positions.
-		{"complex key", "o:\n  a: 1\n  ? [x]\n  : 2\n", "found an invalid key", 4},
+		{"complex key", "o:\n  a: 1\n  ? [x]\n  : 2\n", "a sequence cannot be a key", 3},
 		{"merge of a scalar", "o:\n  <<: 1\n", "a merge key needs a mapping", 2},
-		{"not a mapping", "o: [1, 2]\n", "needs a mapping", 1},
+		{"not a mapping", "o: [1, 2]\n", "cannot decode a sequence into yaml.MapSlice", 1},
 		{"unknown anchor", "o:\n  k: *nope\n", "", 0},
-		{"ordered anchor reused for another type", "o: &m {k: v}\nm: *m\n", "holds a yaml.MapSlice value", 2},
-		{"inner anchor used outside", "o: {k: &i v}\nm: *i\n", "defined inside a yaml.MapSlice value", 2},
+		{"anchor of another kind", "o: {k: &i v}\nm: *i\n", `cannot decode "v" into map[string]string`, 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -620,6 +624,15 @@ func TestYamlStrictMapSliceMergeAndErrors(t *testing.T) {
 				t.Errorf("got %v (line %d), want %q at line %d", err, ye.Line, tc.msg, tc.line)
 			}
 		})
+	}
+
+	// An anchor can be used for a MapSlice and for other types.
+	var shared struct {
+		O yaml.MapSlice     `yaml:"o"`
+		M map[string]string `yaml:"m"`
+	}
+	if err := c.DecodeString("o: &m {k: 007}\nm: *m\n", &shared); err != nil || shared.M["k"] != "007" || shared.O[0].Value != uint64(7) {
+		t.Errorf("shared anchor: got %+v, %v", shared, err)
 	}
 
 	var item struct {
@@ -674,7 +687,7 @@ func TestYamlStrictMapSliceTagsAnchorsAndSyntax(t *testing.T) {
 		{Key: "ak", Value: uint64(1)},
 		{Key: "007", Value: "010"},
 		{Key: "n", Value: "null"},
-		{Key: "i", Value: 7}, // goccy resolves !!int to int
+		{Key: "i", Value: 7}, // !!int gives an int
 		{Key: "s", Value: []interface{}{"a"}},
 		{Key: "m", Value: yaml.MapSlice{{Key: "x", Value: uint64(1)}}},
 		{Key: "r", Value: "ak"},
