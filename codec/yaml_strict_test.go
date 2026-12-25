@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goccy/go-yaml"
+	"oss.nandlabs.io/golly/codec/yaml"
 	"oss.nandlabs.io/golly/ioutils"
 )
 
@@ -661,7 +661,7 @@ func TestYamlStrictMapSliceScopeAndDefaults(t *testing.T) {
 		t.Errorf("any is %T", m.Any)
 	}
 
-	// Without YamlStrict, goccy's own MapSlice decoding is unchanged.
+	// Without YamlStrict, keys are resolved as any other value.
 	var ms yaml.MapSlice
 	if err := YamlCodec().DecodeString("007: a\n", &ms); err != nil || ms[0].Key != uint64(7) {
 		t.Errorf("default decoding changed: %#v %v", ms, err)

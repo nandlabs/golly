@@ -13,6 +13,7 @@ Codec provides a unified interface for interacting with multiple formats along w
   - [Advanced Example](#advanced-example)
   - [Validation Example](#validation-example)
   - [Strict YAML](#strict-yaml)
+  - [YAML output and limits](#yaml-output-and-limits)
 
 ---
 
@@ -105,12 +106,12 @@ All are `bool` and default to `false`.
 |:-------------------|:---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `YamlStrict`       | Read rejects keys the target struct does not declare (with key path, line and column), and a plain scalar decoded into a `string` keeps its source text: `code: 007` gives `"007"`, not `"7"`. A `yaml.MapSlice` target keeps key order and key text. |
 | `YamlStrictSyntax` | Read rejects anchors, aliases, merge keys, tags and multi-document streams.                                                                                                           |
-| `YamlCanonical`    | Write emits canonical YAML: struct field order, sorted map keys, `yaml.MapSlice` in slice order, multi-line strings as literal blocks (`\|-`, `\|`, `\|+`), fixed two-space layout and quoting rules that do not change with the YAML library version. |
+| `YamlCanonical`    | Write emits canonical YAML: struct field order, sorted map keys, `yaml.MapSlice` in slice order, multi-line strings as literal blocks (`\|-`, `\|`, `\|+`), fixed two-space layout and quoting rules that never change. |
 
-In strict mode, errors are `*codec.YamlError` values with `Path`, `Line` and `Column`.
+In every mode, errors are `*codec.YamlError` values with `Path`, `Line` and `Column`.
 A `null` value still decodes to the zero value, and `interface{}` targets are decoded as usual.
 
-Use `yaml.MapSlice` (from `github.com/goccy/go-yaml`) where key order is data, such as table columns.
+Use `yaml.MapSlice` (from [`oss.nandlabs.io/golly/codec/yaml`](yaml/README.md)) where key order is data, such as table columns.
 Under `YamlStrict`, every key below a `MapSlice` is kept as written (`007:` stays `"007"`) and nested mappings are `MapSlice` too; scalar values are resolved as for `interface{}`.
 `YamlCanonical` writes it in slice order, with every key written as a string (`0` as `"0"`), so a decoded document re-encodes to the same bytes:
 
@@ -159,3 +160,18 @@ func main() {
   fmt.Print(out) // code: "007"\nversion: "1.0"\n
 }
 ```
+
+#### YAML output and limits
+
+| Option                | Type   | Effect                                                                                                             |
+|:----------------------|:-------|:-------------------------------------------------------------------------------------------------------------------|
+| `YamlIndent`          | `int`  | Spaces by which Write indents mappings, from 2 to 9. The default is 2.                                             |
+| `YamlIndentSequences` | `bool` | Write indents sequences below their key.                                                                           |
+| `YamlDocumentStart`   | `bool` | Write begins with `---`.                                                                                           |
+| `YamlQuoteSingle`     | `bool` | Write uses single quotes for strings that need quotes, except those that need escape sequences.                    |
+| `YamlMaxDepth`        | `int`  | How deep a document that is read may be nested. The default is 1,000.                                              |
+| `YamlMaxExpansion`    | `int`  | How many values merge keys and aliases may add while reading. The default grows with the size of the document.     |
+
+The output options cannot be combined with `YamlCanonical`.
+
+The codec reads the first document of a stream. To read or write several documents, use [`codec/yaml`](yaml/README.md) directly; it also describes struct tags, custom types and how values are resolved.

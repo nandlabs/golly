@@ -70,6 +70,7 @@ go get oss.nandlabs.io/golly
 | Package                          | Description                                                                                     |
 | -------------------------------- | ----------------------------------------------------------------------------------------------- |
 | [codec](codec/README.md)         | Unified encoding/decoding for JSON, XML, YAML with [validation](codec/validator/README.md)      |
+| [codec/yaml](codec/yaml/README.md) | YAML reader and writer without third-party dependencies: strict mode, streams, canonical output |
 | [data](data/README.md)           | Pipeline key-value container with typed extraction and JSON Schema generation                   |
 | [textutils](textutils/README.md) | Named ASCII character constants for readable code                                               |
 | [semver](semver/README.md)       | Semantic versioning parser and comparator ([SemVer 2.0.0](https://semver.org/spec/v2.0.0.html)) |
