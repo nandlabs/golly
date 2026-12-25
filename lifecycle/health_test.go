@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 // healthyComp is a SimpleComponent that also implements HealthChecker.
@@ -85,7 +86,11 @@ func TestHealth_OneBadFailsAllOK(t *testing.T) {
 
 func TestHealth_LatencyRecorded(t *testing.T) {
 	mgr := NewSimpleComponentManager().(*SimpleComponentManager)
-	mgr.Register(newHealthyComp("a", func(_ context.Context) HealthStatus { return HealthStatus{OK: true} }))
+	mgr.Register(newHealthyComp("a", func(_ context.Context) HealthStatus {
+		// An instant check can finish within one clock tick and measure as 0.
+		time.Sleep(time.Millisecond)
+		return HealthStatus{OK: true}
+	}))
 	report := mgr.Health(context.Background())
 	if report["a"].Latency == 0 {
 		t.Errorf("expected non-zero Latency; got %v", report["a"].Latency)
